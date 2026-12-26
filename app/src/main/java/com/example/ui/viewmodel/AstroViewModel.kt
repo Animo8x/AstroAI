@@ -1,0 +1,959 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.ai.ConnectionTestResult
+import com.example.data.ai.GeminiService
+import com.example.data.export.MediaAttachmentLoader
+import com.example.data.export.MediaExportHelper
+import com.example.data.export.ProjectFileStorage
+import com.example.data.firebase.AstroDataSource
+import com.example.data.local.AstroCacheDao
+import com.example.data.local.GeneratedImageEntity
+import com.example.data.local.SecureKeyStore
+import com.example.data.model.AccentColorOption
+import com.example.data.model.AiProviderMode
+import com.example.data.model.AppThemePreset
+import com.example.data.model.AttachedMedia
+import com.example.data.model.ChatMessage
+import com.example.data.model.Conversation
+import com.example.data.model.ConversationMode
+import com.example.data.model.FileLanguage
+import com.example.data.model.GeneratedImageItem
+import com.example.data.model.MessageRole
+import com.example.data.model.PersonaStyle
+import com.example.data.model.ProjectFile
+import com.example.data.model.ProjectType
+import com.example.data.model.ProjectVersion
+import com.example.data.model.StageStatus
+import com.example.data.model.StudioProject
+import com.example.data.model.StudioStage
+import com.example.data.model.ThemeMode
+import com.example.data.model.UserProfile
+import com.example.data.model.VersionFileSnapshot
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+private const val TAG = "AstroViewModel"
+
+sealed interface ImageGenState {
+    data object Idle : ImageGenState
+    data object Loading : ImageGenState
+    data class Success(val bitmap: Bitmap, val prompt: String, val item: GeneratedImageItem) : ImageGenState
+    data class Error(val message: String) : ImageGenState
+}
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class AstroViewModel(
+    private val userId: String,
+    private val appContext: Context,
+    private val repository: AstroDataSource,
+    private val cacheDao: AstroCacheDao,
+    private val secureKeyStore: SecureKeyStore,
+    private val geminiService: GeminiService,
+    private val projectFileStorage: ProjectFileStorage,
+    val isGuestMode: Boolean = false
+) : ViewModel() {
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _errorBanner = MutableStateFlow<String?>(null)
+    val errorBanner: StateFlow<String?> = _errorBanner.asStateFlow()
+
+    // Profile & settings (synced with Firestore)
+    private val _profileLoaded = MutableStateFlow(false)
+    val profileLoaded: StateFlow<Boolean> = _profileLoaded.asStateFlow()
+
+    val userProfile: StateFlow<UserProfile?> = repository.observeUserProfile()
+        .map { p ->
+            _profileLoaded.value = true
+            p
+        }
+        .catch { error ->
+            val fsErr = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+            if (fsErr == null && error is CancellationException) throw error
+            _profileLoaded.value = true
+            _errorBanner.value = (fsErr ?: error).localizedMessage ?: "Failed to sync profile."
+            emit(null)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    // Separated Conversations (CHAT vs STUDIO)
+    val chatConversations: StateFlow<List<Conversation>> = repository.observeConversations(ConversationMode.CHAT)
+        .catch { error ->
+            val fsErr = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+            if (fsErr == null && error is CancellationException) throw error
+            Log.e(TAG, "Chat conversations stream error", error)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val studioConversations: StateFlow<List<Conversation>> = repository.observeConversations(ConversationMode.STUDIO)
+        .catch { error ->
+            val fsErr = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+            if (fsErr == null && error is CancellationException) throw error
+            Log.e(TAG, "Studio conversations stream error", error)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeChatConversationId = MutableStateFlow<String?>(null)
+    val activeChatConversationId: StateFlow<String?> = _activeChatConversationId.asStateFlow()
+
+    private val _activeStudioConversationId = MutableStateFlow<String?>(null)
+    val activeStudioConversationId: StateFlow<String?> = _activeStudioConversationId.asStateFlow()
+
+    val activeChatMessages: StateFlow<List<ChatMessage>> = _activeChatConversationId
+        .flatMapLatest { id ->
+            if (id.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeMessages(id).catch { error ->
+                val fsErr = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                if (fsErr == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeStudioMessages: StateFlow<List<ChatMessage>> = _activeStudioConversationId
+        .flatMapLatest { id ->
+            if (id.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeMessages(id).catch { error ->
+                val fsErr = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                if (fsErr == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Streaming states
+    private val _isChatGenerating = MutableStateFlow(false)
+    val isChatGenerating: StateFlow<Boolean> = _isChatGenerating.asStateFlow()
+
+    private val _chatStreamingText = MutableStateFlow("")
+    val chatStreamingText: StateFlow<String> = _chatStreamingText.asStateFlow()
+
+    private val _chatAttachments = MutableStateFlow<List<AttachedMedia>>(emptyList())
+    val chatAttachments: StateFlow<List<AttachedMedia>> = _chatAttachments.asStateFlow()
+
+    private val _isLoadingMedia = MutableStateFlow(false)
+    val isLoadingMedia: StateFlow<Boolean> = _isLoadingMedia.asStateFlow()
+
+    private var chatJob: Job? = null
+
+    // HTML Studio Projects
+    val projects: StateFlow<List<StudioProject>> = repository.observeProjects()
+        .catch { error ->
+            val fsErr = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+            if (fsErr == null && error is CancellationException) throw error
+            Log.e(TAG, "Projects stream error", error)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeProjectId = MutableStateFlow<String?>(null)
+    val activeProjectId: StateFlow<String?> = _activeProjectId.asStateFlow()
+
+    val activeProjectFiles: StateFlow<List<ProjectFile>> = _activeProjectId
+        .flatMapLatest { pid ->
+            if (pid.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeProjectFiles(pid)
+                .map { files ->
+                    if (files.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            projectFileStorage.writeFiles(userId, pid, files)
+                        }
+                    }
+                    files
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    emit(emptyList())
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeProjectVersions: StateFlow<List<ProjectVersion>> = _activeProjectId
+        .flatMapLatest { pid ->
+            if (pid.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeProjectVersions(pid).catch { error ->
+                val fsErr = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                if (fsErr == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isStudioGenerating = MutableStateFlow(false)
+    val isStudioGenerating: StateFlow<Boolean> = _isStudioGenerating.asStateFlow()
+
+    private val _studioStages = MutableStateFlow<List<StudioStage>>(emptyList())
+    val studioStages: StateFlow<List<StudioStage>> = _studioStages.asStateFlow()
+
+    private val _lastValidationNotes = MutableStateFlow<List<String>>(emptyList())
+    val lastValidationNotes: StateFlow<List<String>> = _lastValidationNotes.asStateFlow()
+
+    private var studioJob: Job? = null
+
+    // Image Generator
+    private val _imageGenState = MutableStateFlow<ImageGenState>(ImageGenState.Idle)
+    val imageGenState: StateFlow<ImageGenState> = _imageGenState.asStateFlow()
+
+    val generatedImages: StateFlow<List<GeneratedImageItem>> = cacheDao.observeGeneratedImages(userId)
+        .map { entities ->
+            entities.map { e ->
+                GeneratedImageItem(
+                    id = e.id,
+                    prompt = e.prompt,
+                    filePath = e.filePath,
+                    createdAtMs = e.createdAtMs,
+                    aspectRatio = e.aspectRatio
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private var imageJob: Job? = null
+
+    // API Key Settings state (NEVER holds raw saved key in UI state!)
+    private val _hasCustomKey = MutableStateFlow(secureKeyStore.hasSavedKey())
+    val hasCustomKey: StateFlow<Boolean> = _hasCustomKey.asStateFlow()
+
+    private val _maskedApiKey = MutableStateFlow(secureKeyStore.getMaskedKey())
+    val maskedApiKey: StateFlow<String?> = _maskedApiKey.asStateFlow()
+
+    private val _providerMode = MutableStateFlow(secureKeyStore.getProviderMode())
+    val providerMode: StateFlow<AiProviderMode> = _providerMode.asStateFlow()
+
+    private val _connectionTestState = MutableStateFlow<ConnectionTestResult?>(null)
+    val connectionTestState: StateFlow<ConnectionTestResult?> = _connectionTestState.asStateFlow()
+
+    private val _isTestingConnection = MutableStateFlow(false)
+    val isTestingConnection: StateFlow<Boolean> = _isTestingConnection.asStateFlow()
+
+    private val _storageUsageBytes = MutableStateFlow(0L)
+    val storageUsageBytes: StateFlow<Long> = _storageUsageBytes.asStateFlow()
+
+    private val _previewVersionCounter = MutableStateFlow(0)
+    val previewVersionCounter: StateFlow<Int> = _previewVersionCounter.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.ensureUserProfileExists()
+                .onSuccess { _profileLoaded.value = true }
+                .onFailure { err ->
+                    _profileLoaded.value = true
+                    Log.e(TAG, "Failed to ensure profile exists", err)
+                }
+            refreshStorageUsage()
+        }
+    }
+
+    fun clearBanners() {
+        _statusBanner.value = null
+        _errorBanner.value = null
+    }
+
+    fun showStatus(message: String) {
+        _statusBanner.value = message
+    }
+
+    fun showError(message: String) {
+        _errorBanner.value = message
+    }
+
+    // ---------------- Profile / Onboarding / Settings ----------------
+
+    fun savePreferredName(name: String, markOnboarded: Boolean = true) {
+        viewModelScope.launch {
+            repository.updatePreferredName(name, markOnboarded)
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to save name." }
+        }
+    }
+
+    fun skipOnboarding() {
+        savePreferredName("", markOnboarded = true)
+    }
+
+    fun savePersona(style: PersonaStyle, customInstructions: String, successMsg: String) {
+        viewModelScope.launch {
+            repository.updatePersona(style, customInstructions)
+                .onSuccess { _statusBanner.value = successMsg }
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to save persona." }
+        }
+    }
+
+    fun saveAppearance(
+        themeMode: ThemeMode,
+        accentColor: AccentColorOption,
+        preset: AppThemePreset,
+        successMsg: String
+    ) {
+        viewModelScope.launch {
+            repository.updateAppearance(themeMode, accentColor, preset)
+                .onSuccess { _statusBanner.value = successMsg }
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to save appearance." }
+        }
+    }
+
+    fun saveLanguage(languageCode: String) {
+        viewModelScope.launch {
+            repository.updateLanguage(languageCode)
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to save language." }
+        }
+    }
+
+    // ---------------- API Key Settings (Android Keystore) ----------------
+
+    fun saveCustomApiKey(rawKey: String, isArabic: Boolean) {
+        val result = secureKeyStore.saveApiKey(rawKey)
+        result.onSuccess {
+            _hasCustomKey.value = true
+            _maskedApiKey.value = secureKeyStore.getMaskedKey()
+            _providerMode.value = secureKeyStore.getProviderMode()
+            _connectionTestState.value = null
+            _statusBanner.value = if (isArabic) "تم حفظ المفتاح مشفراً محلياً." else "API key encrypted and saved locally."
+        }.onFailure { err ->
+            _errorBanner.value = err.localizedMessage ?: "Invalid API key."
+        }
+    }
+
+    fun deleteCustomApiKey(isArabic: Boolean) {
+        secureKeyStore.deleteApiKey()
+        _hasCustomKey.value = false
+        _maskedApiKey.value = null
+        _providerMode.value = AiProviderMode.FIREBASE_AI_LOGIC
+        _connectionTestState.value = null
+        _statusBanner.value = if (isArabic) "تم حذف المفتاح والعودة إلى Firebase AI Logic." else "API key deleted. Switched back to Firebase AI Logic."
+    }
+
+    fun setProviderMode(mode: AiProviderMode) {
+        secureKeyStore.setUseCustomKey(mode == AiProviderMode.CUSTOM_API_KEY)
+        _providerMode.value = secureKeyStore.getProviderMode()
+        _connectionTestState.value = null
+    }
+
+    fun testAiConnection(isArabic: Boolean) {
+        viewModelScope.launch {
+            _isTestingConnection.value = true
+            _connectionTestState.value = null
+            try {
+                val res = geminiService.testConnection(isArabic)
+                _connectionTestState.value = res
+            } finally {
+                _isTestingConnection.value = false
+            }
+        }
+    }
+
+    // ---------------- Media Attachments (Photo Picker) ----------------
+
+    fun attachImages(uris: List<Uri>, isArabic: Boolean) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _isLoadingMedia.value = true
+            try {
+                val current = _chatAttachments.value.toMutableList()
+                val currentImageCount = current.count { !it.isVideo }
+                val remaining = (5 - currentImageCount).coerceAtLeast(0)
+                if (remaining == 0) {
+                    _errorBanner.value = if (isArabic) "الحد الأقصى 5 صور في الرسالة الواحدة." else "Maximum 5 images per message."
+                    return@launch
+                }
+                for (uri in uris.take(remaining)) {
+                    MediaAttachmentLoader.loadImage(appContext, uri)
+                        .onSuccess { current.add(it) }
+                        .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to load image." }
+                }
+                _chatAttachments.value = current
+            } finally {
+                _isLoadingMedia.value = false
+            }
+        }
+    }
+
+    fun attachVideo(uri: Uri, isArabic: Boolean) {
+        viewModelScope.launch {
+            _isLoadingMedia.value = true
+            try {
+                MediaAttachmentLoader.loadVideo(appContext, uri)
+                    .onSuccess { video ->
+                        val withoutOldVideo = _chatAttachments.value.filter { !it.isVideo }
+                        _chatAttachments.value = withoutOldVideo + video
+                        val infoMsg = if (video.bytes != null) {
+                            if (isArabic) "تم إرفاق الفيديو (${video.displayName}) للتحليل المباشر."
+                            else "Video (${video.displayName}) ready for direct analysis."
+                        } else {
+                            if (isArabic) "الفيديو كبير؛ تم استخراج ${video.extractedFrames.size} إطارات رئيسية (بدون الصوت)."
+                            else "Video exceeds inline limit; extracted ${video.extractedFrames.size} keyframes (audio unavailable)."
+                        }
+                        _statusBanner.value = infoMsg
+                    }
+                    .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to load video." }
+            } finally {
+                _isLoadingMedia.value = false
+            }
+        }
+    }
+
+    fun removeAttachment(id: String) {
+        _chatAttachments.value = _chatAttachments.value.filterNot { it.id == id }
+    }
+
+    // ---------------- Standard Chat ----------------
+
+    fun startNewChat() {
+        chatJob?.cancel()
+        _isChatGenerating.value = false
+        _chatStreamingText.value = ""
+        _activeChatConversationId.value = null
+        _chatAttachments.value = emptyList()
+    }
+
+    fun selectChatConversation(conversationId: String) {
+        chatJob?.cancel()
+        _isChatGenerating.value = false
+        _chatStreamingText.value = ""
+        _activeChatConversationId.value = conversationId
+    }
+
+    fun deleteConversation(conversationId: String, mode: ConversationMode) {
+        viewModelScope.launch {
+            repository.deleteConversation(conversationId)
+                .onSuccess {
+                    if (mode == ConversationMode.CHAT && _activeChatConversationId.value == conversationId) {
+                        _activeChatConversationId.value = null
+                    }
+                    if (mode == ConversationMode.STUDIO && _activeStudioConversationId.value == conversationId) {
+                        _activeStudioConversationId.value = null
+                    }
+                }
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to delete conversation." }
+        }
+    }
+
+    fun stopChatGeneration() {
+        chatJob?.cancel()
+        _isChatGenerating.value = false
+        _chatStreamingText.value = ""
+    }
+
+    fun sendChatMessage(rawPrompt: String, isArabic: Boolean) {
+        val prompt = rawPrompt.trim()
+        val attachments = _chatAttachments.value
+        if ((prompt.isBlank() && attachments.isEmpty()) || _isChatGenerating.value) return
+
+        val mediaSummary = buildMediaSummary(attachments, isArabic)
+        val displayUserText = prompt.ifBlank {
+            if (isArabic) "تحليل الوسائط المرفقة" else "Analyze attached media"
+        }
+
+        _chatAttachments.value = emptyList()
+        _isChatGenerating.value = true
+        _chatStreamingText.value = ""
+
+        chatJob = viewModelScope.launch {
+            try {
+                val convId = _activeChatConversationId.value ?: run {
+                    val created = repository.createConversation(
+                        mode = ConversationMode.CHAT,
+                        title = displayUserText.take(48)
+                    )
+                    created.getOrElse { err ->
+                        _errorBanner.value = err.localizedMessage ?: "Failed to create conversation."
+                        return@launch
+                    }.also { _activeChatConversationId.value = it }
+                }
+
+                val historySnapshot = activeChatMessages.value.toList()
+                repository.addMessage(
+                    conversationId = convId,
+                    role = MessageRole.USER,
+                    text = displayUserText,
+                    mediaCount = attachments.size,
+                    mediaSummary = mediaSummary
+                )
+
+                val result = geminiService.streamChatReply(
+                    history = historySnapshot,
+                    userPrompt = prompt,
+                    attachments = attachments,
+                    profile = userProfile.value,
+                    isArabic = isArabic,
+                    onDelta = { partial -> _chatStreamingText.value = partial }
+                )
+
+                result.onSuccess { reply ->
+                    repository.addMessage(convId, MessageRole.MODEL, reply)
+                }.onFailure { err ->
+                    val errMsg = err.message ?: if (isArabic) "فشل الاتصال بالنموذج." else "Generation failed."
+                    repository.addMessage(convId, MessageRole.ERROR, errMsg)
+                    _errorBanner.value = errMsg
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isChatGenerating.value = false
+                _chatStreamingText.value = ""
+            }
+        }
+    }
+
+    private fun buildMediaSummary(attachments: List<AttachedMedia>, isArabic: Boolean): String? {
+        if (attachments.isEmpty()) return null
+        val imgs = attachments.count { !it.isVideo }
+        val vids = attachments.count { it.isVideo }
+        val parts = mutableListOf<String>()
+        if (imgs > 0) parts.add(if (isArabic) "$imgs صور" else "$imgs image(s)")
+        if (vids > 0) parts.add(if (isArabic) "فيديو واحد" else "1 video")
+        return parts.joinToString(" + ")
+    }
+
+    // ---------------- Image Generator ----------------
+
+    fun generateImage(prompt: String, aspectRatio: String, isArabic: Boolean) {
+        val cleaned = prompt.trim()
+        if (cleaned.isBlank()) return
+        imageJob?.cancel()
+        imageJob = viewModelScope.launch {
+            _imageGenState.value = ImageGenState.Loading
+            try {
+                val res = geminiService.generateImage(cleaned, isArabic)
+                res.onSuccess { bitmap ->
+                    val id = "img_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    val path = MediaExportHelper.saveBitmapToPrivateHistory(appContext, userId, id, bitmap)
+                    val now = System.currentTimeMillis()
+                    cacheDao.upsertGeneratedImage(
+                        GeneratedImageEntity(
+                            id = id,
+                            userId = userId,
+                            prompt = cleaned,
+                            filePath = path,
+                            aspectRatio = aspectRatio,
+                            createdAtMs = now
+                        )
+                    )
+                    val item = GeneratedImageItem(id, cleaned, path, now, aspectRatio)
+                    _imageGenState.value = ImageGenState.Success(bitmap, cleaned, item)
+                    refreshStorageUsage()
+                }.onFailure { err ->
+                    _imageGenState.value = ImageGenState.Error(
+                        err.message ?: if (isArabic) "فشل إنشاء الصورة." else "Image generation failed."
+                    )
+                }
+            } catch (e: CancellationException) {
+                _imageGenState.value = ImageGenState.Idle
+                throw e
+            }
+        }
+    }
+
+    fun cancelImageGeneration() {
+        imageJob?.cancel()
+        _imageGenState.value = ImageGenState.Idle
+    }
+
+    fun saveGeneratedImageToGallery(item: GeneratedImageItem, isArabic: Boolean) {
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(item.filePath) }
+            if (bitmap == null) {
+                _errorBanner.value = if (isArabic) "تعذر قراءة ملف الصورة." else "Unable to read image file."
+                return@launch
+            }
+            MediaExportHelper.saveImageToGallery(appContext, bitmap, item.prompt.take(30))
+                .onSuccess { path ->
+                    _statusBanner.value = if (isArabic) "تم حفظ الصورة في $path" else "Saved to $path"
+                }
+                .onFailure { err ->
+                    _errorBanner.value = err.localizedMessage ?: "Failed to save image."
+                }
+        }
+    }
+
+    fun shareGeneratedImage(item: GeneratedImageItem) {
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(item.filePath) } ?: return@launch
+            MediaExportHelper.shareBitmap(appContext, bitmap, item.prompt.take(60))
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Share failed." }
+        }
+    }
+
+    fun deleteGeneratedImage(item: GeneratedImageItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try { File(item.filePath).delete() } catch (_: Exception) {}
+            cacheDao.deleteGeneratedImage(userId, item.id)
+            refreshStorageUsage()
+        }
+    }
+
+    // ---------------- HTML Studio ----------------
+
+    fun startNewStudioProject() {
+        studioJob?.cancel()
+        _isStudioGenerating.value = false
+        _studioStages.value = emptyList()
+        _lastValidationNotes.value = emptyList()
+        _activeProjectId.value = null
+        _activeStudioConversationId.value = null
+    }
+
+    fun selectProject(project: StudioProject) {
+        _activeProjectId.value = project.id
+        if (project.conversationId.isNotBlank()) {
+            _activeStudioConversationId.value = project.conversationId
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _previewVersionCounter.value += 1
+        }
+    }
+
+    fun stopStudioGeneration() {
+        studioJob?.cancel()
+        _isStudioGenerating.value = false
+        _studioStages.value = _studioStages.value.map { s ->
+            if (s.status == StageStatus.ACTIVE) s.copy(status = StageStatus.FAILED) else s
+        }
+    }
+
+    fun submitStudioPrompt(rawPrompt: String, isArabic: Boolean, onProjectReady: (String) -> Unit = {}) {
+        val prompt = rawPrompt.trim()
+        if (prompt.isBlank() || _isStudioGenerating.value) return
+
+        studioJob = viewModelScope.launch {
+            _isStudioGenerating.value = true
+            _lastValidationNotes.value = emptyList()
+            val stageKeys = List(10) { "stage_${it + 1}" }
+            fun updateStages(activeFrom: Int, doneUpTo: Int, failIdx: Int = -1) {
+                _studioStages.value = stageKeys.mapIndexed { idx, key ->
+                    val status = when {
+                        idx == failIdx -> StageStatus.FAILED
+                        idx < doneUpTo -> StageStatus.DONE
+                        idx == activeFrom -> StageStatus.ACTIVE
+                        else -> StageStatus.PENDING
+                    }
+                    StudioStage(index = idx + 1, key = key, status = status)
+                }
+            }
+
+            try {
+                // Stage 1: Identity & conversation setup (real work)
+                updateStages(activeFrom = 0, doneUpTo = 0)
+                val currentProjId = _activeProjectId.value
+                val currentProject = projects.value.firstOrNull { it.id == currentProjId }
+                val convId = _activeStudioConversationId.value ?: run {
+                    repository.createConversation(
+                        mode = ConversationMode.STUDIO,
+                        title = prompt.take(48),
+                        projectId = currentProjId
+                    ).getOrElse { err ->
+                        _errorBanner.value = err.localizedMessage ?: "Failed to create studio conversation."
+                        updateStages(activeFrom = -1, doneUpTo = 0, failIdx = 0)
+                        return@launch
+                    }.also { _activeStudioConversationId.value = it }
+                }
+
+                repository.addMessage(convId, MessageRole.USER, prompt)
+
+                // Stages 2–7: Real structured Gemini generation (honestly marked active together as generation)
+                _studioStages.value = stageKeys.mapIndexed { idx, key ->
+                    val status = when (idx) {
+                        0 -> StageStatus.DONE
+                        in 1..6 -> StageStatus.ACTIVE
+                        else -> StageStatus.PENDING
+                    }
+                    StudioStage(index = idx + 1, key = key, status = status)
+                }
+
+                val existingFiles = if (currentProject != null) activeProjectFiles.value else emptyList()
+                val genResult = geminiService.generateOrModifyProject(
+                    userPrompt = prompt,
+                    existingProjectName = currentProject?.name,
+                    existingFiles = existingFiles,
+                    conversationHistory = activeStudioMessages.value,
+                    profile = userProfile.value,
+                    isArabic = isArabic
+                )
+
+                val generated = genResult.getOrElse { err ->
+                    val msg = err.message ?: if (isArabic) "فشل إنشاء المشروع." else "Project generation failed."
+                    _studioStages.value = stageKeys.mapIndexed { idx, key ->
+                        val status = when {
+                            idx == 0 -> StageStatus.DONE
+                            idx == 1 -> StageStatus.FAILED
+                            else -> StageStatus.SKIPPED
+                        }
+                        StudioStage(index = idx + 1, key = key, status = status)
+                    }
+                    repository.addMessage(convId, MessageRole.ERROR, msg)
+                    _errorBanner.value = msg
+                    return@launch
+                }
+
+                // Stages 8–9: Real static validation results
+                _lastValidationNotes.value = generated.validationNotes
+                _studioStages.value = stageKeys.mapIndexed { idx, key ->
+                    val status = when (idx) {
+                        in 0..7 -> StageStatus.DONE
+                        8 -> StageStatus.ACTIVE
+                        else -> StageStatus.PENDING
+                    }
+                    StudioStage(index = idx + 1, key = key, status = status)
+                }
+
+                // Stage 10: Persist files to disk, Room, and Firestore with new version snapshot
+                val nextVersion = (currentProject?.currentVersion ?: 0L) + 1L
+                val savedProjectId = repository.saveProjectWithFilesAndVersion(
+                    existingProjectId = currentProject?.id,
+                    name = if (currentProject != null) currentProject.name else generated.projectName,
+                    description = generated.description,
+                    projectType = generated.projectType,
+                    conversationId = convId,
+                    entryFile = generated.entryFile,
+                    files = generated.files,
+                    versionSummary = generated.summary,
+                    nextVersionNumber = nextVersion
+                ).getOrElse { err ->
+                    _errorBanner.value = err.localizedMessage ?: "Failed to save project."
+                    updateStages(activeFrom = -1, doneUpTo = 9, failIdx = 9)
+                    return@launch
+                }
+
+                withContext(Dispatchers.IO) {
+                    projectFileStorage.writeSnapshots(userId, savedProjectId, generated.files)
+                }
+                repository.updateConversationMeta(convId, projectId = savedProjectId)
+                _activeProjectId.value = savedProjectId
+                _previewVersionCounter.value += 1
+
+                val summaryReply = buildString {
+                    appendLine("**${generated.projectName}** (v$nextVersion)")
+                    appendLine(generated.summary)
+                    appendLine()
+                    appendLine(if (isArabic) "الملفات:" else "Files:")
+                    generated.files.forEach { appendLine("- `${it.path}`") }
+                    if (generated.validationNotes.isNotEmpty()) {
+                        appendLine()
+                        appendLine(if (isArabic) "نتائج الفحص:" else "Validation checks:")
+                        generated.validationNotes.forEach { appendLine("- $it") }
+                    }
+                }
+                repository.addMessage(convId, MessageRole.MODEL, summaryReply)
+
+                // All stages genuinely complete
+                _studioStages.value = stageKeys.mapIndexed { idx, key ->
+                    StudioStage(index = idx + 1, key = key, status = StageStatus.DONE)
+                }
+                refreshStorageUsage()
+                onProjectReady(savedProjectId)
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isStudioGenerating.value = false
+            }
+        }
+    }
+
+    fun saveEditedFile(projectId: String, path: String, content: String, isArabic: Boolean) {
+        viewModelScope.launch {
+            val lang = FileLanguage.fromPath(path)
+            withContext(Dispatchers.IO) {
+                projectFileStorage.writeSingleFile(userId, projectId, path, content)
+            }
+            repository.saveSingleProjectFile(projectId, path, content, lang)
+                .onSuccess {
+                    _previewVersionCounter.value += 1
+                    _statusBanner.value = if (isArabic) "تم حفظ $path وتحديث المعاينة." else "Saved $path and updated preview."
+                    refreshStorageUsage()
+                }
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to save file." }
+        }
+    }
+
+    fun renameProject(projectId: String, newName: String, isArabic: Boolean) {
+        if (newName.isBlank()) return
+        viewModelScope.launch {
+            repository.renameProject(projectId, newName)
+                .onSuccess {
+                    _statusBanner.value = if (isArabic) "تم تغيير اسم المشروع." else "Project renamed."
+                }
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Rename failed." }
+        }
+    }
+
+    fun deleteProject(projectId: String, isArabic: Boolean) {
+        viewModelScope.launch {
+            repository.deleteProject(projectId)
+                .onSuccess {
+                    withContext(Dispatchers.IO) {
+                        projectFileStorage.deleteProjectDir(userId, projectId)
+                    }
+                    if (_activeProjectId.value == projectId) _activeProjectId.value = null
+                    _statusBanner.value = if (isArabic) "تم حذف المشروع." else "Project deleted."
+                    refreshStorageUsage()
+                }
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Delete failed." }
+        }
+    }
+
+    fun restoreProjectVersion(project: StudioProject, version: ProjectVersion, isArabic: Boolean) {
+        viewModelScope.launch {
+            val nextVer = project.currentVersion + 1L
+            repository.saveProjectWithFilesAndVersion(
+                existingProjectId = project.id,
+                name = project.name,
+                description = project.description,
+                projectType = project.type,
+                conversationId = project.conversationId.ifBlank { null },
+                entryFile = project.entryFile,
+                files = version.files,
+                versionSummary = "Restored from v${version.versionNumber}",
+                nextVersionNumber = nextVer
+            ).onSuccess {
+                withContext(Dispatchers.IO) {
+                    projectFileStorage.writeSnapshots(userId, project.id, version.files)
+                }
+                _previewVersionCounter.value += 1
+                _statusBanner.value = if (isArabic) "تمت استعادة الإصدار v${version.versionNumber}." else "Restored version v${version.versionNumber}."
+            }.onFailure {
+                _errorBanner.value = it.localizedMessage ?: "Failed to restore version."
+            }
+        }
+    }
+
+    fun exportProjectZip(project: StudioProject, isArabic: Boolean) {
+        viewModelScope.launch {
+            val files = activeProjectFiles.value.takeIf { it.isNotEmpty() && _activeProjectId.value == project.id }
+                ?: run {
+                    _activeProjectId.value = project.id
+                    emptyList()
+                }
+            if (files.isEmpty()) {
+                _errorBanner.value = if (isArabic) "افتح المشروع أولاً لتحميل ملفاته." else "Open the project first to load its files."
+                return@launch
+            }
+            MediaExportHelper.exportProjectAsZip(appContext, project.name, files)
+                .onSuccess { path ->
+                    _statusBanner.value = if (isArabic) "تم التصدير إلى $path" else "Exported to $path"
+                }
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Export failed." }
+        }
+    }
+
+    fun exportProjectStandaloneHtml(project: StudioProject, isArabic: Boolean) {
+        viewModelScope.launch {
+            val files = activeProjectFiles.value.takeIf { it.isNotEmpty() && _activeProjectId.value == project.id }
+                ?: emptyList()
+            if (files.isEmpty()) {
+                _errorBanner.value = if (isArabic) "افتح المشروع أولاً لتحميل ملفاته." else "Open the project first to load its files."
+                return@launch
+            }
+            MediaExportHelper.exportProjectAsStandaloneHtml(appContext, project.name, project.entryFile, files)
+                .onSuccess { path ->
+                    _statusBanner.value = if (isArabic) "تم تصدير HTML إلى $path" else "Exported HTML to $path"
+                }
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Export failed." }
+        }
+    }
+
+    fun shareProjectZip(project: StudioProject) {
+        viewModelScope.launch {
+            val files = activeProjectFiles.value.takeIf { _activeProjectId.value == project.id }.orEmpty()
+            if (files.isEmpty()) return@launch
+            MediaExportHelper.shareProjectZip(appContext, project.name, files)
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Share failed." }
+        }
+    }
+
+    fun getProjectEntryFileUri(project: StudioProject): File? {
+        val dir = projectFileStorage.getProjectDir(userId, project.id)
+        val entry = File(dir, project.entryFile.removePrefix("/"))
+        return if (entry.exists()) entry else dir.listFiles()?.firstOrNull { it.extension.equals("html", true) }
+    }
+
+    fun refreshStorageUsage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val projBytes = projectFileStorage.computeUserStorageBytes(userId)
+            val safeUid = userId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "default" }
+            val imgDir = File(appContext.filesDir, "generated_images/$safeUid")
+            val imgBytes = if (imgDir.exists()) imgDir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+            _storageUsageBytes.value = projBytes + imgBytes
+        }
+    }
+
+    fun clearAllUserData(isArabic: Boolean) {
+        viewModelScope.launch {
+            repository.wipeAllUserData()
+                .onSuccess {
+                    withContext(Dispatchers.IO) {
+                        val safeUid = userId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "default" }
+                        File(appContext.filesDir, "astro_projects/$safeUid").deleteRecursively()
+                        File(appContext.filesDir, "generated_images/$safeUid").deleteRecursively()
+                    }
+                    _activeChatConversationId.value = null
+                    _activeStudioConversationId.value = null
+                    _activeProjectId.value = null
+                    refreshStorageUsage()
+                    _statusBanner.value = if (isArabic) "تم مسح جميع البيانات بنجاح." else "All user data deleted."
+                }
+                .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to clear data." }
+        }
+    }
+
+    companion object {
+        fun provideFactory(
+            userId: String,
+            appContext: Context,
+            repository: AstroDataSource,
+            cacheDao: AstroCacheDao,
+            secureKeyStore: SecureKeyStore,
+            geminiService: GeminiService,
+            projectFileStorage: ProjectFileStorage,
+            isGuestMode: Boolean = false
+        ): ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                AstroViewModel(
+                    userId = userId,
+                    appContext = appContext.applicationContext,
+                    repository = repository,
+                    cacheDao = cacheDao,
+                    secureKeyStore = secureKeyStore,
+                    geminiService = geminiService,
+                    projectFileStorage = projectFileStorage,
+                    isGuestMode = isGuestMode
+                )
+            }
+        }
+    }
+}

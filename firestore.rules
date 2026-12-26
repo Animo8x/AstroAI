@@ -1,0 +1,258 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPastTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidPersonaStyle(value) {
+      return value is string && value in ['PROFESSIONAL', 'FORMAL', 'PLAYFUL', 'CONCISE', 'DETAILED', 'TUTOR', 'CREATIVE'];
+    }
+
+    function isValidThemeMode(value) {
+      return value is string && value in ['SYSTEM', 'DARK', 'LIGHT'];
+    }
+
+    function isValidAccentColor(value) {
+      return value is string && value in ['MONOCHROME', 'SILVER', 'SLATE', 'INDIGO', 'EMERALD', 'AMBER'];
+    }
+
+    function isValidThemePreset(value) {
+      return value is string && value in ['OBSIDIAN', 'CHALK', 'GRAPHITE', 'TITANIUM'];
+    }
+
+    function isValidLanguageCode(value) {
+      return value is string && value in ['system', 'ar', 'en'];
+    }
+
+    function isValidProjectType(value) {
+      return value is string && value in ['GAME_2D', 'GAME_3D', 'WEBSITE', 'INTERACTIVE', 'TOOL', 'WEB_APP'];
+    }
+
+    function isValidFileLanguage(value) {
+      return value is string && value in ['HTML', 'CSS', 'JS', 'JSON', 'SVG', 'TEXT'];
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.hasCompletedOnboarding is bool &&
+        isValidPersonaStyle(data.personaStyle) &&
+        isValidThemeMode(data.themeMode) &&
+        isValidAccentColor(data.accentColor) &&
+        isValidThemePreset(data.appThemePreset) &&
+        isValidLanguageCode(data.languageCode) &&
+        (!('preferredName' in data) || data.preferredName == null || (data.preferredName is string && data.preferredName.size() <= 60)) &&
+        (!('customInstructions' in data) || data.customInstructions == null || (data.customInstructions is string && data.customInstructions.size() <= 2000)) &&
+        isValidPastTimestamp(data.createdAt) &&
+        isValidPastTimestamp(data.updatedAt);
+    }
+
+    function isValidConversation(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.mode is string && data.mode in ['CHAT', 'STUDIO'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        (!('projectId' in data) || data.projectId == null || (data.projectId is string && data.projectId.size() <= 128)) &&
+        isValidPastTimestamp(data.createdAt) &&
+        isValidPastTimestamp(data.updatedAt);
+    }
+
+    function isValidMessage(data, userId, conversationId) {
+      return data.userId is string && data.userId == userId &&
+        data.conversationId is string && data.conversationId == conversationId &&
+        data.role is string && data.role in ['USER', 'MODEL', 'SYSTEM', 'ERROR'] &&
+        data.text is string && data.text.size() <= 100000 &&
+        data.mediaCount is int && data.mediaCount >= 0 && data.mediaCount <= 6 &&
+        (!('mediaSummary' in data) || data.mediaSummary == null || (data.mediaSummary is string && data.mediaSummary.size() <= 500)) &&
+        isValidPastTimestamp(data.createdAt) &&
+        isValidPastTimestamp(data.updatedAt);
+    }
+
+    function isValidProject(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.description is string && data.description.size() <= 1000 &&
+        isValidProjectType(data.projectType) &&
+        (!('conversationId' in data) || data.conversationId == null || (data.conversationId is string && data.conversationId.size() <= 128)) &&
+        data.entryFile is string && data.entryFile.size() >= 1 && data.entryFile.size() <= 120 &&
+        data.currentVersion is int && data.currentVersion >= 1 && data.currentVersion <= 10000 &&
+        isValidPastTimestamp(data.createdAt) &&
+        isValidPastTimestamp(data.updatedAt);
+    }
+
+    function isValidProjectFile(data, userId, projectId) {
+      return data.userId is string && data.userId == userId &&
+        data.projectId is string && data.projectId == projectId &&
+        data.path is string && data.path.size() >= 1 && data.path.size() <= 200 &&
+        data.content is string && data.content.size() <= 350000 &&
+        isValidFileLanguage(data.language) &&
+        isValidPastTimestamp(data.createdAt) &&
+        isValidPastTimestamp(data.updatedAt);
+    }
+
+    function isValidProjectVersion(data, userId, projectId) {
+      return data.userId is string && data.userId == userId &&
+        data.projectId is string && data.projectId == projectId &&
+        data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        data.files is list && data.files.size() >= 1 && data.files.size() <= 25 &&
+        (data.files[0] is map) &&
+        isValidPastTimestamp(data.createdAt) &&
+        isValidPastTimestamp(data.updatedAt);
+    }
+
+    // --- User-Isolated Rules ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'hasCompletedOnboarding', 'personaStyle', 'themeMode', 'accentColor', 'appThemePreset', 'languageCode', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'preferredName', 'hasCompletedOnboarding', 'personaStyle', 'customInstructions', 'themeMode', 'accentColor', 'appThemePreset', 'languageCode', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['preferredName', 'hasCompletedOnboarding', 'personaStyle', 'customInstructions', 'themeMode', 'accentColor', 'appThemePreset', 'languageCode', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Conversations (CHAT & STUDIO separated by mode)
+      match /conversations/{conversationId} {
+        allow get: if isOwner(userId) && isValidId(conversationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(conversationId) &&
+          incoming().keys().hasAll(['userId', 'mode', 'title', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'mode', 'title', 'projectId', 'createdAt', 'updatedAt']) &&
+          isValidConversation(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(conversationId) &&
+          isValidConversation(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().mode == existing().mode &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'projectId', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(conversationId);
+
+        // Messages inside a conversation
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(conversationId);
+
+          allow create: if isOwner(userId) &&
+            isValidId(conversationId) &&
+            isValidId(messageId) &&
+            incoming().keys().hasAll(['userId', 'conversationId', 'role', 'text', 'mediaCount', 'createdAt', 'updatedAt']) &&
+            incoming().keys().hasOnly(['userId', 'conversationId', 'role', 'text', 'mediaCount', 'mediaSummary', 'createdAt', 'updatedAt']) &&
+            isValidMessage(incoming(), userId, conversationId);
+
+          allow update: if isOwner(userId) &&
+            isValidId(conversationId) &&
+            isValidId(messageId) &&
+            isValidMessage(incoming(), userId, conversationId) &&
+            incoming().userId == existing().userId &&
+            incoming().conversationId == existing().conversationId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'role', 'mediaSummary', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+        }
+      }
+
+      // HTML Studio Projects
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(projectId) &&
+          incoming().keys().hasAll(['userId', 'name', 'description', 'projectType', 'entryFile', 'currentVersion', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'description', 'projectType', 'conversationId', 'entryFile', 'currentVersion', 'createdAt', 'updatedAt']) &&
+          isValidProject(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(projectId) &&
+          isValidProject(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'projectType', 'conversationId', 'entryFile', 'currentVersion', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+
+        // Project Files
+        match /files/{fileId} {
+          allow get: if isOwner(userId) && isValidId(projectId) && isValidId(fileId);
+          allow list: if isOwner(userId) && isValidId(projectId);
+
+          allow create: if isOwner(userId) &&
+            isValidId(projectId) &&
+            isValidId(fileId) &&
+            incoming().keys().hasAll(['userId', 'projectId', 'path', 'content', 'language', 'createdAt', 'updatedAt']) &&
+            incoming().keys().hasOnly(['userId', 'projectId', 'path', 'content', 'language', 'createdAt', 'updatedAt']) &&
+            isValidProjectFile(incoming(), userId, projectId);
+
+          allow update: if isOwner(userId) &&
+            isValidId(projectId) &&
+            isValidId(fileId) &&
+            isValidProjectFile(incoming(), userId, projectId) &&
+            incoming().userId == existing().userId &&
+            incoming().projectId == existing().projectId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['path', 'content', 'language', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(fileId);
+        }
+
+        // Immutable Version Snapshots
+        match /versions/{versionId} {
+          allow get: if isOwner(userId) && isValidId(projectId) && isValidId(versionId);
+          allow list: if isOwner(userId) && isValidId(projectId);
+
+          allow create: if isOwner(userId) &&
+            isValidId(projectId) &&
+            isValidId(versionId) &&
+            incoming().keys().hasAll(['userId', 'projectId', 'versionNumber', 'summary', 'files', 'createdAt', 'updatedAt']) &&
+            incoming().keys().hasOnly(['userId', 'projectId', 'versionNumber', 'summary', 'files', 'createdAt', 'updatedAt']) &&
+            isValidProjectVersion(incoming(), userId, projectId);
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(versionId);
+        }
+      }
+    }
+  }
+}
