@@ -139,6 +139,66 @@ fun onGoogleSignInClicked(
 }
 
 /**
+ * Clears cached Credential Manager state so the Google account picker lets the user
+ * choose a different Google account, then updates Firebase Auth to the newly selected account.
+ */
+fun switchGoogleAccount(
+    context: Context,
+    credentialManager: CredentialManager,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    scope: CoroutineScope,
+    onAuthCancelled: () -> Unit = {}
+) {
+    val activity = context.findActivity() ?: run {
+        onAuthError("Unable to launch account switcher without an Activity context.")
+        return
+    }
+    val clientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
+        return
+    }
+
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(signInOption)
+        .build()
+
+    scope.launch {
+        try {
+            withContext(NonCancellable) {
+                try {
+                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to clear credential state before switching: ${e.message}")
+                }
+            }
+            val cred = credentialManager.getCredential(activity, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                onAuthSuccess()
+            } else {
+                onAuthError("Unexpected credential type returned.")
+            }
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(TAG, "Account switch cancelled: ${e.message}", e)
+            onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w(TAG, "No Google credentials available: ${e.message}", e)
+            onAuthError("No Google account found on this device. Add a Google account or switch to Guest Mode.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Account switch failed", e)
+            onAuthError(e.localizedMessage ?: "Failed to switch account.")
+        }
+    }
+}
+
+/**
  * Sign-out wrapped in NonCancellable so UI unmount does not interrupt Credential Manager cleanup.
  */
 fun signOut(

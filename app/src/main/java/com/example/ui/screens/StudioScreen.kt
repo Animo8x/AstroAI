@@ -177,6 +177,9 @@ fun StudioScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (activeProject != null) {
+                        IconButton(onClick = { showHistorySheet = true }) {
+                            Icon(Icons.Outlined.History, contentDescription = strings.historyTitle)
+                        }
                         IconButton(onClick = { onOpenPreview(activeProject) }) {
                             Icon(Icons.Outlined.PlayArrow, contentDescription = strings.openProject)
                         }
@@ -608,7 +611,8 @@ fun StudioScreen(
                 emptyText = strings.noChatsYet,
                 onSelect = { conv ->
                     val linked = projects.firstOrNull { it.id == conv.projectId || it.conversationId == conv.id }
-                    if (linked != null) viewModel.selectProject(linked)
+                    viewModel.selectStudioConversation(conv.id, linked?.id)
+                    selectedTab = 0
                     showHistorySheet = false
                 },
                 onDelete = { conv ->

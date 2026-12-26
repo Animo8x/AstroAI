@@ -284,6 +284,17 @@ class AstroCloudRepository(
             if (!projectId.isNullOrBlank()) {
                 payload["projectId"] = projectId.take(128)
             }
+            val now = System.currentTimeMillis()
+            cacheDao.upsertConversation(
+                CachedConversationEntity(
+                    id = id,
+                    userId = uid,
+                    mode = mode.name,
+                    title = safeTitle,
+                    projectId = projectId.orEmpty(),
+                    updatedAtMs = now
+                )
+            )
             docRef.set(payload).await()
             Result.success(id)
         } catch (e: CancellationException) {
@@ -415,6 +426,22 @@ class AstroCloudRepository(
             )
             if (!mediaSummary.isNullOrBlank()) {
                 payload["mediaSummary"] = mediaSummary.take(500)
+            }
+            val now = System.currentTimeMillis()
+            cacheDao.upsertMessage(
+                CachedMessageEntity(
+                    id = msgId,
+                    userId = uid,
+                    conversationId = safeConvId,
+                    role = role.name,
+                    text = text.take(99_000),
+                    mediaCount = mediaCount.coerceIn(0, 6).toLong(),
+                    mediaSummary = mediaSummary.orEmpty().take(500),
+                    createdAtMs = now
+                )
+            )
+            cacheDao.getConversation(uid, safeConvId)?.let { conv ->
+                cacheDao.upsertConversation(conv.copy(updatedAtMs = now))
             }
             docRef.set(payload).await()
             userDoc(uid).collection("conversations").document(safeConvId)

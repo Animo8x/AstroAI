@@ -43,6 +43,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -77,6 +78,17 @@ class AstroViewModel(
     private val projectFileStorage: ProjectFileStorage,
     val isGuestMode: Boolean = false
 ) : ViewModel() {
+
+    private val vmPrefs = appContext.getSharedPreferences("astroai_vm_state", Context.MODE_PRIVATE)
+    private val keyActiveChat = "${userId}_active_chat_conv"
+    private val keyActiveStudio = "${userId}_active_studio_conv"
+    private val keyActiveProject = "${userId}_active_project_id"
+
+    private fun savePref(key: String, value: String?) {
+        vmPrefs.edit().apply {
+            if (value.isNullOrBlank()) remove(key) else putString(key, value)
+        }.apply()
+    }
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
@@ -124,10 +136,10 @@ class AstroViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _activeChatConversationId = MutableStateFlow<String?>(null)
+    private val _activeChatConversationId = MutableStateFlow<String?>(vmPrefs.getString(keyActiveChat, null))
     val activeChatConversationId: StateFlow<String?> = _activeChatConversationId.asStateFlow()
 
-    private val _activeStudioConversationId = MutableStateFlow<String?>(null)
+    private val _activeStudioConversationId = MutableStateFlow<String?>(vmPrefs.getString(keyActiveStudio, null))
     val activeStudioConversationId: StateFlow<String?> = _activeStudioConversationId.asStateFlow()
 
     val activeChatMessages: StateFlow<List<ChatMessage>> = _activeChatConversationId
@@ -180,7 +192,7 @@ class AstroViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _activeProjectId = MutableStateFlow<String?>(null)
+    private val _activeProjectId = MutableStateFlow<String?>(vmPrefs.getString(keyActiveProject, null))
     val activeProjectId: StateFlow<String?> = _activeProjectId.asStateFlow()
 
     val activeProjectFiles: StateFlow<List<ProjectFile>> = _activeProjectId
@@ -434,11 +446,26 @@ class AstroViewModel(
 
     // ---------------- Standard Chat ----------------
 
+    private fun setActiveChatConv(id: String?) {
+        _activeChatConversationId.value = id
+        savePref(keyActiveChat, id)
+    }
+
+    private fun setActiveStudioConv(id: String?) {
+        _activeStudioConversationId.value = id
+        savePref(keyActiveStudio, id)
+    }
+
+    private fun setActiveProject(id: String?) {
+        _activeProjectId.value = id
+        savePref(keyActiveProject, id)
+    }
+
     fun startNewChat() {
         chatJob?.cancel()
         _isChatGenerating.value = false
         _chatStreamingText.value = ""
-        _activeChatConversationId.value = null
+        setActiveChatConv(null)
         _chatAttachments.value = emptyList()
     }
 
@@ -446,7 +473,7 @@ class AstroViewModel(
         chatJob?.cancel()
         _isChatGenerating.value = false
         _chatStreamingText.value = ""
-        _activeChatConversationId.value = conversationId
+        setActiveChatConv(conversationId)
     }
 
     fun deleteConversation(conversationId: String, mode: ConversationMode) {
@@ -454,10 +481,10 @@ class AstroViewModel(
             repository.deleteConversation(conversationId)
                 .onSuccess {
                     if (mode == ConversationMode.CHAT && _activeChatConversationId.value == conversationId) {
-                        _activeChatConversationId.value = null
+                        setActiveChatConv(null)
                     }
                     if (mode == ConversationMode.STUDIO && _activeStudioConversationId.value == conversationId) {
-                        _activeStudioConversationId.value = null
+                        setActiveStudioConv(null)
                     }
                 }
                 .onFailure { _errorBanner.value = it.localizedMessage ?: "Failed to delete conversation." }
@@ -465,9 +492,18 @@ class AstroViewModel(
     }
 
     fun stopChatGeneration() {
+        val convId = _activeChatConversationId.value
+        val partial = _chatStreamingText.value.trim()
         chatJob?.cancel()
         _isChatGenerating.value = false
         _chatStreamingText.value = ""
+        if (!convId.isNullOrBlank() && partial.isNotBlank()) {
+            viewModelScope.launch {
+                withContext(NonCancellable) {
+                    repository.addMessage(convId, MessageRole.MODEL, partial)
+                }
+            }
+        }
     }
 
     fun sendChatMessage(rawPrompt: String, isArabic: Boolean) {
@@ -485,26 +521,30 @@ class AstroViewModel(
         _chatStreamingText.value = ""
 
         chatJob = viewModelScope.launch {
+            var activeConvId: String? = _activeChatConversationId.value
             try {
-                val convId = _activeChatConversationId.value ?: run {
-                    val created = repository.createConversation(
-                        mode = ConversationMode.CHAT,
-                        title = displayUserText.take(48)
-                    )
-                    created.getOrElse { err ->
-                        _errorBanner.value = err.localizedMessage ?: "Failed to create conversation."
-                        return@launch
-                    }.also { _activeChatConversationId.value = it }
-                }
-
                 val historySnapshot = activeChatMessages.value.toList()
-                repository.addMessage(
-                    conversationId = convId,
-                    role = MessageRole.USER,
-                    text = displayUserText,
-                    mediaCount = attachments.size,
-                    mediaSummary = mediaSummary
-                )
+                val convId = withContext(NonCancellable) {
+                    val resolved = activeConvId ?: run {
+                        val created = repository.createConversation(
+                            mode = ConversationMode.CHAT,
+                            title = displayUserText.take(48)
+                        )
+                        created.getOrElse { err ->
+                            _errorBanner.value = err.localizedMessage ?: "Failed to create conversation."
+                            return@withContext null
+                        }.also { setActiveChatConv(it) }
+                    }
+                    repository.addMessage(
+                        conversationId = resolved,
+                        role = MessageRole.USER,
+                        text = displayUserText,
+                        mediaCount = attachments.size,
+                        mediaSummary = mediaSummary
+                    )
+                    resolved
+                } ?: return@launch
+                activeConvId = convId
 
                 val result = geminiService.streamChatReply(
                     history = historySnapshot,
@@ -515,12 +555,14 @@ class AstroViewModel(
                     onDelta = { partial -> _chatStreamingText.value = partial }
                 )
 
-                result.onSuccess { reply ->
-                    repository.addMessage(convId, MessageRole.MODEL, reply)
-                }.onFailure { err ->
-                    val errMsg = err.message ?: if (isArabic) "فشل الاتصال بالنموذج." else "Generation failed."
-                    repository.addMessage(convId, MessageRole.ERROR, errMsg)
-                    _errorBanner.value = errMsg
+                withContext(NonCancellable) {
+                    result.onSuccess { reply ->
+                        repository.addMessage(convId, MessageRole.MODEL, reply)
+                    }.onFailure { err ->
+                        val errMsg = err.message ?: if (isArabic) "فشل الاتصال بالنموذج." else "Generation failed."
+                        repository.addMessage(convId, MessageRole.ERROR, errMsg)
+                        _errorBanner.value = errMsg
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -625,17 +667,31 @@ class AstroViewModel(
         _isStudioGenerating.value = false
         _studioStages.value = emptyList()
         _lastValidationNotes.value = emptyList()
-        _activeProjectId.value = null
-        _activeStudioConversationId.value = null
+        setActiveProject(null)
+        setActiveStudioConv(null)
     }
 
     fun selectProject(project: StudioProject) {
-        _activeProjectId.value = project.id
+        setActiveProject(project.id)
         if (project.conversationId.isNotBlank()) {
-            _activeStudioConversationId.value = project.conversationId
+            setActiveStudioConv(project.conversationId)
         }
         viewModelScope.launch(Dispatchers.IO) {
             _previewVersionCounter.value += 1
+        }
+    }
+
+    fun selectStudioConversation(conversationId: String, linkedProjectId: String?) {
+        studioJob?.cancel()
+        _isStudioGenerating.value = false
+        _studioStages.value = emptyList()
+        _lastValidationNotes.value = emptyList()
+        setActiveStudioConv(conversationId)
+        setActiveProject(linkedProjectId)
+        if (!linkedProjectId.isNullOrBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                _previewVersionCounter.value += 1
+            }
         }
     }
 
@@ -668,23 +724,26 @@ class AstroViewModel(
             }
 
             try {
-                // Stage 1: Identity & conversation setup (real work)
+                // Stage 1: Identity & immediate non-cancellable conversation + user message save
                 updateStages(activeFrom = 0, doneUpTo = 0)
                 val currentProjId = _activeProjectId.value
                 val currentProject = projects.value.firstOrNull { it.id == currentProjId }
-                val convId = _activeStudioConversationId.value ?: run {
-                    repository.createConversation(
-                        mode = ConversationMode.STUDIO,
-                        title = prompt.take(48),
-                        projectId = currentProjId
-                    ).getOrElse { err ->
-                        _errorBanner.value = err.localizedMessage ?: "Failed to create studio conversation."
-                        updateStages(activeFrom = -1, doneUpTo = 0, failIdx = 0)
-                        return@launch
-                    }.also { _activeStudioConversationId.value = it }
-                }
-
-                repository.addMessage(convId, MessageRole.USER, prompt)
+                val historySnapshot = activeStudioMessages.value.toList()
+                val convId = withContext(NonCancellable) {
+                    val resolved = _activeStudioConversationId.value ?: run {
+                        repository.createConversation(
+                            mode = ConversationMode.STUDIO,
+                            title = prompt.take(48),
+                            projectId = currentProjId
+                        ).getOrElse { err ->
+                            _errorBanner.value = err.localizedMessage ?: "Failed to create studio conversation."
+                            updateStages(activeFrom = -1, doneUpTo = 0, failIdx = 0)
+                            return@withContext null
+                        }.also { setActiveStudioConv(it) }
+                    }
+                    repository.addMessage(resolved, MessageRole.USER, prompt)
+                    resolved
+                } ?: return@launch
 
                 // Stages 2–7: Real structured Gemini generation (honestly marked active together as generation)
                 _studioStages.value = stageKeys.mapIndexed { idx, key ->
@@ -701,7 +760,7 @@ class AstroViewModel(
                     userPrompt = prompt,
                     existingProjectName = currentProject?.name,
                     existingFiles = existingFiles,
-                    conversationHistory = activeStudioMessages.value,
+                    conversationHistory = historySnapshot,
                     profile = userProfile.value,
                     isArabic = isArabic
                 )
@@ -716,7 +775,9 @@ class AstroViewModel(
                         }
                         StudioStage(index = idx + 1, key = key, status = status)
                     }
-                    repository.addMessage(convId, MessageRole.ERROR, msg)
+                    withContext(NonCancellable) {
+                        repository.addMessage(convId, MessageRole.ERROR, msg)
+                    }
                     _errorBanner.value = msg
                     return@launch
                 }
@@ -734,42 +795,45 @@ class AstroViewModel(
 
                 // Stage 10: Persist files to disk, Room, and Firestore with new version snapshot
                 val nextVersion = (currentProject?.currentVersion ?: 0L) + 1L
-                val savedProjectId = repository.saveProjectWithFilesAndVersion(
-                    existingProjectId = currentProject?.id,
-                    name = if (currentProject != null) currentProject.name else generated.projectName,
-                    description = generated.description,
-                    projectType = generated.projectType,
-                    conversationId = convId,
-                    entryFile = generated.entryFile,
-                    files = generated.files,
-                    versionSummary = generated.summary,
-                    nextVersionNumber = nextVersion
-                ).getOrElse { err ->
-                    _errorBanner.value = err.localizedMessage ?: "Failed to save project."
-                    updateStages(activeFrom = -1, doneUpTo = 9, failIdx = 9)
-                    return@launch
-                }
-
-                withContext(Dispatchers.IO) {
-                    projectFileStorage.writeSnapshots(userId, savedProjectId, generated.files)
-                }
-                repository.updateConversationMeta(convId, projectId = savedProjectId)
-                _activeProjectId.value = savedProjectId
-                _previewVersionCounter.value += 1
-
-                val summaryReply = buildString {
-                    appendLine("**${generated.projectName}** (v$nextVersion)")
-                    appendLine(generated.summary)
-                    appendLine()
-                    appendLine(if (isArabic) "الملفات:" else "Files:")
-                    generated.files.forEach { appendLine("- `${it.path}`") }
-                    if (generated.validationNotes.isNotEmpty()) {
-                        appendLine()
-                        appendLine(if (isArabic) "نتائج الفحص:" else "Validation checks:")
-                        generated.validationNotes.forEach { appendLine("- $it") }
+                val savedProjectId = withContext(NonCancellable) {
+                    val pid = repository.saveProjectWithFilesAndVersion(
+                        existingProjectId = currentProject?.id,
+                        name = if (currentProject != null) currentProject.name else generated.projectName,
+                        description = generated.description,
+                        projectType = generated.projectType,
+                        conversationId = convId,
+                        entryFile = generated.entryFile,
+                        files = generated.files,
+                        versionSummary = generated.summary,
+                        nextVersionNumber = nextVersion
+                    ).getOrElse { err ->
+                        _errorBanner.value = err.localizedMessage ?: "Failed to save project."
+                        updateStages(activeFrom = -1, doneUpTo = 9, failIdx = 9)
+                        return@withContext null
                     }
-                }
-                repository.addMessage(convId, MessageRole.MODEL, summaryReply)
+
+                    withContext(Dispatchers.IO) {
+                        projectFileStorage.writeSnapshots(userId, pid, generated.files)
+                    }
+                    repository.updateConversationMeta(convId, projectId = pid)
+                    setActiveProject(pid)
+                    _previewVersionCounter.value += 1
+
+                    val summaryReply = buildString {
+                        appendLine("**${generated.projectName}** (v$nextVersion)")
+                        appendLine(generated.summary)
+                        appendLine()
+                        appendLine(if (isArabic) "الملفات:" else "Files:")
+                        generated.files.forEach { appendLine("- `${it.path}`") }
+                        if (generated.validationNotes.isNotEmpty()) {
+                            appendLine()
+                            appendLine(if (isArabic) "نتائج الفحص:" else "Validation checks:")
+                            generated.validationNotes.forEach { appendLine("- $it") }
+                        }
+                    }
+                    repository.addMessage(convId, MessageRole.MODEL, summaryReply)
+                    pid
+                } ?: return@launch
 
                 // All stages genuinely complete
                 _studioStages.value = stageKeys.mapIndexed { idx, key ->
@@ -819,7 +883,7 @@ class AstroViewModel(
                     withContext(Dispatchers.IO) {
                         projectFileStorage.deleteProjectDir(userId, projectId)
                     }
-                    if (_activeProjectId.value == projectId) _activeProjectId.value = null
+                    if (_activeProjectId.value == projectId) setActiveProject(null)
                     _statusBanner.value = if (isArabic) "تم حذف المشروع." else "Project deleted."
                     refreshStorageUsage()
                 }
@@ -921,9 +985,9 @@ class AstroViewModel(
                         File(appContext.filesDir, "astro_projects/$safeUid").deleteRecursively()
                         File(appContext.filesDir, "generated_images/$safeUid").deleteRecursively()
                     }
-                    _activeChatConversationId.value = null
-                    _activeStudioConversationId.value = null
-                    _activeProjectId.value = null
+                    setActiveChatConv(null)
+                    setActiveStudioConv(null)
+                    setActiveProject(null)
                     refreshStorageUsage()
                     _statusBanner.value = if (isArabic) "تم مسح جميع البيانات بنجاح." else "All user data deleted."
                 }

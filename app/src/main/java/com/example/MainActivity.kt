@@ -214,6 +214,18 @@ private fun AstroAIRoot() {
                     isGuestMode = false
                     currentUser = Firebase.auth.currentUser
                 },
+                onAccountSwitched = {
+                    sessionPrefs.edit().putBoolean("is_guest_mode", false).apply()
+                    isGuestMode = false
+                    currentUser = Firebase.auth.currentUser
+                },
+                onSwitchToGuestMode = {
+                    sessionPrefs.edit().putBoolean("is_guest_mode", true).apply()
+                    isGuestMode = true
+                    signOut(credentialManager, scope) {
+                        currentUser = null
+                    }
+                },
                 onSignOut = {
                     if (activeGuest) {
                         sessionPrefs.edit().putBoolean("is_guest_mode", false).apply()
@@ -237,6 +249,8 @@ private fun AstroAppShell(
     systemIsArabic: Boolean,
     isGuestMode: Boolean,
     onGuestSignInSuccess: () -> Unit,
+    onAccountSwitched: () -> Unit,
+    onSwitchToGuestMode: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
@@ -444,6 +458,8 @@ private fun AstroAppShell(
                                 onSignOut = onSignOut,
                                 isGuestMode = isGuestMode,
                                 onGuestSignInSuccess = onGuestSignInSuccess,
+                                onAccountSwitched = onAccountSwitched,
+                                onSwitchToGuestMode = onSwitchToGuestMode,
                                 modifier = contentModifier
                             )
                         }

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -71,6 +72,7 @@ import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.firebase.onGoogleSignInClicked
+import com.example.data.firebase.switchGoogleAccount
 import com.example.data.model.AccentColorOption
 import com.example.data.model.AiProviderMode
 import com.example.data.model.AppThemePreset
@@ -90,13 +92,18 @@ fun SettingsScreen(
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
     isGuestMode: Boolean = false,
-    onGuestSignInSuccess: () -> Unit = {}
+    onGuestSignInSuccess: () -> Unit = {},
+    onAccountSwitched: () -> Unit = {},
+    onSwitchToGuestMode: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isGuestSigningIn by remember { mutableStateOf(false) }
     var guestSignInError by remember { mutableStateOf<String?>(null) }
+    var showSwitchAccountDialog by remember { mutableStateOf(false) }
+    var isSwitchingAccount by remember { mutableStateOf(false) }
+    var switchAccountError by remember { mutableStateOf<String?>(null) }
     val strings = LocalAppStrings.current
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
     val hasCustomKey by viewModel.hasCustomKey.collectAsStateWithLifecycle()
@@ -224,14 +231,68 @@ fun SettingsScreen(
                     }
                 }
             } else {
-                SettingsCard(
-                    icon = Icons.Outlined.AccountCircle,
-                    title = strings.sAccount,
-                    subtitle = buildString {
-                        if (!userDisplayName.isNullOrBlank()) append("$userDisplayName · ")
-                        append(userEmail ?: "Google Account")
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountCircle,
+                                contentDescription = strings.sAccount,
+                                modifier = Modifier.size(22.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    strings.sAccount,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = buildString {
+                                        if (!userDisplayName.isNullOrBlank()) append("$userDisplayName · ")
+                                        append(userEmail ?: "Google Account")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                switchAccountError = null
+                                showSwitchAccountDialog = true
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_switch_account_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SwapHoriz,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.switchAccount)
+                        }
                     }
-                )
+                }
             }
         }
 
@@ -745,6 +806,128 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showLanguageDialog = false }) { Text(strings.close) }
+            }
+        )
+    }
+
+    // ---- Dialog: Switch Account ----
+    if (showSwitchAccountDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isSwitchingAccount) {
+                    showSwitchAccountDialog = false
+                }
+            },
+            title = { Text(strings.switchAccount) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = strings.activeAccountLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (isGuestMode) {
+                                    strings.guestAccountTitle
+                                } else {
+                                    buildString {
+                                        if (!userDisplayName.isNullOrBlank()) append("$userDisplayName · ")
+                                        append(userEmail ?: "Google Account")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = strings.switchAccountSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    switchAccountError?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            switchAccountError = null
+                            isSwitchingAccount = true
+                            switchGoogleAccount(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onAuthSuccess = {
+                                    isSwitchingAccount = false
+                                    showSwitchAccountDialog = false
+                                    onAccountSwitched()
+                                },
+                                onAuthError = { msg ->
+                                    isSwitchingAccount = false
+                                    switchAccountError = msg
+                                },
+                                scope = scope,
+                                onAuthCancelled = {
+                                    isSwitchingAccount = false
+                                }
+                            )
+                        },
+                        enabled = !isSwitchingAccount,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("switch_google_account_button")
+                    ) {
+                        if (isSwitchingAccount) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text(strings.chooseGoogleAccount)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showSwitchAccountDialog = false
+                            onSwitchToGuestMode()
+                        },
+                        enabled = !isSwitchingAccount,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("switch_to_guest_button")
+                    ) {
+                        Text(strings.switchToGuestMode)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = { showSwitchAccountDialog = false },
+                    enabled = !isSwitchingAccount
+                ) {
+                    Text(strings.cancel)
+                }
             }
         )
     }
