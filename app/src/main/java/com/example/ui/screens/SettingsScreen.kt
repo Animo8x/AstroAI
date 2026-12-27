@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Psychology
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,6 +54,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,8 +116,11 @@ fun SettingsScreen(
     val connResult by viewModel.connectionTestState.collectAsStateWithLifecycle()
     val isTesting by viewModel.isTestingConnection.collectAsStateWithLifecycle()
     val storageBytes by viewModel.storageUsageBytes.collectAsStateWithLifecycle()
+    val memoryEnabled by viewModel.memoryEnabled.collectAsStateWithLifecycle()
+    val memories by viewModel.memories.collectAsStateWithLifecycle()
 
     var showNameDialog by remember { mutableStateOf(false) }
+    var showMemoryDialog by remember { mutableStateOf(false) }
     var showApiDialog by remember { mutableStateOf(false) }
     var showPersonaDialog by remember { mutableStateOf(false) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
@@ -308,12 +315,30 @@ fun SettingsScreen(
             )
         }
 
+        // 2.5 Memory (persistent recall across chats)
+        item {
+            val memStatus = if (memoryEnabled) {
+                "${strings.memoryEnabledLabel} · ${strings.memoryItemsCount(memories.size)}"
+            } else {
+                strings.memoryDisabledLabel
+            }
+            SettingsCard(
+                icon = Icons.Outlined.Memory,
+                title = strings.sMemory,
+                subtitle = memStatus,
+                onClick = { showMemoryDialog = true },
+                testTag = "settings_memory_card"
+            )
+        }
+
         // 3. Gemini API Setup
         item {
-            val apiSub = if (providerMode == AiProviderMode.CUSTOM_API_KEY && hasCustomKey) {
-                "${strings.apiStatusCustom} (${maskedKey.orEmpty()})"
-            } else {
-                strings.apiStatusDefault
+            val apiSub = when (providerMode) {
+                AiProviderMode.LOCAL_FALLBACK -> strings.apiStatusLocalFallback
+                AiProviderMode.CUSTOM_API_KEY -> if (hasCustomKey) {
+                    "${strings.apiStatusCustom} (${maskedKey.orEmpty()})"
+                } else strings.apiStatusDefault
+                AiProviderMode.FIREBASE_AI_LOGIC -> strings.apiStatusDefault
             }
             SettingsCard(
                 icon = Icons.Outlined.Key,
@@ -479,14 +504,26 @@ fun SettingsScreen(
             title = { Text(strings.sGeminiApi) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { viewModel.setProviderMode(AiProviderMode.FIREBASE_AI_LOGIC) },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         RadioButton(
                             selected = providerMode == AiProviderMode.FIREBASE_AI_LOGIC,
                             onClick = { viewModel.setProviderMode(AiProviderMode.FIREBASE_AI_LOGIC) }
                         )
                         Text(strings.apiModeFirebase, style = MaterialTheme.typography.bodySmall)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = hasCustomKey) { viewModel.setProviderMode(AiProviderMode.CUSTOM_API_KEY) },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         RadioButton(
                             selected = providerMode == AiProviderMode.CUSTOM_API_KEY,
                             enabled = hasCustomKey,
@@ -497,6 +534,37 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = if (hasCustomKey) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { viewModel.setProviderMode(AiProviderMode.LOCAL_FALLBACK) }
+                            .testTag("api_mode_local_fallback"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = providerMode == AiProviderMode.LOCAL_FALLBACK,
+                            onClick = { viewModel.setProviderMode(AiProviderMode.LOCAL_FALLBACK) }
+                        )
+                        Text(
+                            strings.apiModeLocalFallback,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (providerMode == AiProviderMode.LOCAL_FALLBACK) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = strings.localFallbackNotice,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     }
 
                     if (hasCustomKey && !maskedKey.isNullOrBlank()) {
@@ -928,6 +996,117 @@ fun SettingsScreen(
                 ) {
                     Text(strings.cancel)
                 }
+            }
+        )
+    }
+
+    // ---- Dialog: Memory ----
+    if (showMemoryDialog) {
+        var newMemoryText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showMemoryDialog = false },
+            title = { Text(strings.sMemory) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (memoryEnabled) strings.memoryEnabledLabel else strings.memoryDisabledLabel,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Switch(
+                            checked = memoryEnabled,
+                            onCheckedChange = { viewModel.setMemoryEnabled(it, strings.isArabic) },
+                            modifier = Modifier.testTag("settings_memory_switch")
+                        )
+                    }
+                    Text(
+                        text = strings.memorySubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newMemoryText,
+                            onValueChange = { if (it.length <= 240) newMemoryText = it },
+                            placeholder = { Text(strings.memoryAddHint) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("memory_add_input")
+                        )
+                        Button(
+                            onClick = {
+                                viewModel.addMemory(newMemoryText)
+                                newMemoryText = ""
+                            },
+                            enabled = newMemoryText.isNotBlank(),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text(strings.memorySaveBtn)
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    if (memories.isEmpty()) {
+                        Text(
+                            text = strings.memoryEmptyText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(memories, key = { it.id }) { mem ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = mem.content,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(onClick = { viewModel.deleteMemory(mem.id) }) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = strings.delete,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(
+                            onClick = { viewModel.clearAllMemories(strings.isArabic) }
+                        ) {
+                            Text(strings.memoryClearAll, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMemoryDialog = false }) { Text(strings.close) }
             }
         )
     }

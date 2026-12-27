@@ -264,5 +264,12 @@ data class GeneratedImageItem(
 
 enum class AiProviderMode {
     FIREBASE_AI_LOGIC,
-    CUSTOM_API_KEY
+    CUSTOM_API_KEY,
+    LOCAL_FALLBACK
+}
+
+enum class ChatToolMode {
+    NORMAL,
+    IMAGE_GEN,
+    BROWSING
 }

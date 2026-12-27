@@ -12,18 +12,21 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.ConnectionTestResult
 import com.example.data.ai.GeminiService
+import com.example.data.ai.LocalFallbackAi
 import com.example.data.export.MediaAttachmentLoader
 import com.example.data.export.MediaExportHelper
 import com.example.data.export.ProjectFileStorage
 import com.example.data.firebase.AstroDataSource
 import com.example.data.local.AstroCacheDao
 import com.example.data.local.GeneratedImageEntity
+import com.example.data.local.MemoryEntity
 import com.example.data.local.SecureKeyStore
 import com.example.data.model.AccentColorOption
 import com.example.data.model.AiProviderMode
 import com.example.data.model.AppThemePreset
 import com.example.data.model.AttachedMedia
 import com.example.data.model.ChatMessage
+import com.example.data.model.ChatToolMode
 import com.example.data.model.Conversation
 import com.example.data.model.ConversationMode
 import com.example.data.model.FileLanguage
@@ -83,6 +86,7 @@ class AstroViewModel(
     private val keyActiveChat = "${userId}_active_chat_conv"
     private val keyActiveStudio = "${userId}_active_studio_conv"
     private val keyActiveProject = "${userId}_active_project_id"
+    private val keyMemoryEnabled = "${userId}_memory_enabled"
 
     private fun savePref(key: String, value: String?) {
         vmPrefs.edit().apply {
@@ -178,6 +182,20 @@ class AstroViewModel(
 
     private val _isLoadingMedia = MutableStateFlow(false)
     val isLoadingMedia: StateFlow<Boolean> = _isLoadingMedia.asStateFlow()
+
+    // Active Chat Tool Mode (Normal / Generate Image / Browsing)
+    private val _chatToolMode = MutableStateFlow(ChatToolMode.NORMAL)
+    val chatToolMode: StateFlow<ChatToolMode> = _chatToolMode.asStateFlow()
+
+    private val _isGeneratingChatImage = MutableStateFlow(false)
+    val isGeneratingChatImage: StateFlow<Boolean> = _isGeneratingChatImage.asStateFlow()
+
+    // Persistent Memory (enabled/disabled in Settings)
+    private val _memoryEnabled = MutableStateFlow(vmPrefs.getBoolean(keyMemoryEnabled, false))
+    val memoryEnabled: StateFlow<Boolean> = _memoryEnabled.asStateFlow()
+
+    val memories: StateFlow<List<MemoryEntity>> = cacheDao.observeMemories(userId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var chatJob: Job? = null
 
@@ -372,9 +390,56 @@ class AstroViewModel(
     }
 
     fun setProviderMode(mode: AiProviderMode) {
-        secureKeyStore.setUseCustomKey(mode == AiProviderMode.CUSTOM_API_KEY)
+        secureKeyStore.setProviderMode(mode)
         _providerMode.value = secureKeyStore.getProviderMode()
         _connectionTestState.value = null
+    }
+
+    // ---------------- Memory Management ----------------
+
+    fun setMemoryEnabled(enabled: Boolean, isArabic: Boolean = false) {
+        _memoryEnabled.value = enabled
+        vmPrefs.edit().putBoolean(keyMemoryEnabled, enabled).apply()
+        _statusBanner.value = if (enabled) {
+            if (isArabic) "تم تفعيل الذاكرة." else "Memory enabled."
+        } else {
+            if (isArabic) "تم إيقاف الذاكرة." else "Memory turned off."
+        }
+    }
+
+    fun addMemory(rawContent: String, category: String = "manual") {
+        val cleaned = rawContent.trim().take(240)
+        if (cleaned.isBlank()) return
+        viewModelScope.launch {
+            val existing = cacheDao.getMemories(userId)
+            if (existing.any { it.content.equals(cleaned, ignoreCase = true) }) return@launch
+            cacheDao.upsertMemory(
+                MemoryEntity(
+                    id = "mem_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                    userId = userId,
+                    content = cleaned,
+                    category = category,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun deleteMemory(id: String) {
+        viewModelScope.launch {
+            cacheDao.deleteMemory(userId, id)
+        }
+    }
+
+    fun clearAllMemories(isArabic: Boolean) {
+        viewModelScope.launch {
+            cacheDao.wipeUserMemories(userId)
+            _statusBanner.value = if (isArabic) "تم مسح الذاكرة بنجاح." else "Memories cleared."
+        }
+    }
+
+    fun setChatToolMode(mode: ChatToolMode) {
+        _chatToolMode.value = mode
     }
 
     fun testAiConnection(isArabic: Boolean) {
@@ -496,6 +561,7 @@ class AstroViewModel(
         val partial = _chatStreamingText.value.trim()
         chatJob?.cancel()
         _isChatGenerating.value = false
+        _isGeneratingChatImage.value = false
         _chatStreamingText.value = ""
         if (!convId.isNullOrBlank() && partial.isNotBlank()) {
             viewModelScope.launch {
@@ -508,10 +574,22 @@ class AstroViewModel(
 
     fun sendChatMessage(rawPrompt: String, isArabic: Boolean) {
         val prompt = rawPrompt.trim()
+        val toolMode = _chatToolMode.value
         val attachments = _chatAttachments.value
+
+        if (toolMode == ChatToolMode.IMAGE_GEN) {
+            if (prompt.isBlank() || _isChatGenerating.value) return
+            sendImagePromptInChat(prompt, isArabic)
+            return
+        }
+
         if ((prompt.isBlank() && attachments.isEmpty()) || _isChatGenerating.value) return
 
-        val mediaSummary = buildMediaSummary(attachments, isArabic)
+        val isBrowsing = toolMode == ChatToolMode.BROWSING
+        val mediaSummary = when {
+            isBrowsing -> if (isArabic) "🌐 التصفح" else "🌐 Browsing"
+            else -> buildMediaSummary(attachments, isArabic)
+        }
         val displayUserText = prompt.ifBlank {
             if (isArabic) "تحليل الوسائط المرفقة" else "Analyze attached media"
         }
@@ -546,18 +624,206 @@ class AstroViewModel(
                 } ?: return@launch
                 activeConvId = convId
 
+                // Gather persistent memory & cross-conversation context if Memory is enabled
+                val memEnabled = _memoryEnabled.value
+                val savedMemories = if (memEnabled) cacheDao.getMemories(userId) else emptyList()
+                val recentCrossMessages = if (memEnabled) {
+                    cacheDao.getRecentMessagesForUser(userId, limit = 16)
+                        .filter { it.conversationId != convId }
+                        .take(10)
+                } else emptyList()
+
+                // Deterministic local memory capture immediately when Memory is enabled
+                if (memEnabled && prompt.isNotBlank()) {
+                    val candidates = LocalFallbackAi.extractCandidateMemories(prompt)
+                    withContext(NonCancellable) {
+                        for (fact in candidates) {
+                            if (savedMemories.none { it.content.equals(fact, ignoreCase = true) }) {
+                                cacheDao.upsertMemory(
+                                    MemoryEntity(
+                                        id = "mem_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                                        userId = userId,
+                                        content = fact,
+                                        category = "auto",
+                                        updatedAtMs = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val updatedMemories = if (memEnabled) cacheDao.getMemories(userId) else emptyList()
                 val result = geminiService.streamChatReply(
                     history = historySnapshot,
                     userPrompt = prompt,
                     attachments = attachments,
                     profile = userProfile.value,
                     isArabic = isArabic,
+                    memoryEnabled = memEnabled,
+                    memories = updatedMemories,
+                    recentConversations = chatConversations.value,
+                    recentCrossMessages = recentCrossMessages,
+                    browsingMode = isBrowsing,
                     onDelta = { partial -> _chatStreamingText.value = partial }
                 )
 
                 withContext(NonCancellable) {
                     result.onSuccess { reply ->
-                        repository.addMessage(convId, MessageRole.MODEL, reply)
+                        repository.addMessage(
+                            conversationId = convId,
+                            role = MessageRole.MODEL,
+                            text = reply,
+                            mediaSummary = if (isBrowsing) "browsing_links" else null
+                        )
+                    }.onFailure { err ->
+                        val errMsg = err.message ?: if (isArabic) "فشل الاتصال بالنموذج." else "Generation failed."
+                        repository.addMessage(convId, MessageRole.ERROR, errMsg)
+                        _errorBanner.value = errMsg
+                    }
+                }
+
+                // Silent background AI memory extraction for richer recall on future turns
+                if (memEnabled && !isBrowsing && result.isSuccess && prompt.length >= 10) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val existingTexts = cacheDao.getMemories(userId).map { it.content }
+                        val fact = geminiService.extractMemoryFactSilently(prompt, existingTexts)
+                        if (!fact.isNullOrBlank() && existingTexts.none { it.equals(fact, ignoreCase = true) }) {
+                            cacheDao.upsertMemory(
+                                MemoryEntity(
+                                    id = "mem_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                                    userId = userId,
+                                    content = fact,
+                                    category = "ai",
+                                    updatedAtMs = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isChatGenerating.value = false
+                _chatStreamingText.value = ""
+            }
+        }
+    }
+
+    fun editAndResendMessage(message: ChatMessage, newText: String, isArabic: Boolean) {
+        val cleaned = newText.trim()
+        val convId = _activeChatConversationId.value
+        if (cleaned.isBlank() || convId.isNullOrBlank()) return
+
+        chatJob?.cancel()
+        val currentMessages = activeChatMessages.value.toList()
+        val index = currentMessages.indexOfFirst { it.id == message.id }
+        if (index == -1) return
+
+        val historyBefore = currentMessages.take(index)
+        val idsToDelete = currentMessages.drop(index + 1).map { it.id }
+        val isBrowsing = message.mediaSummary.contains("التصفح") || message.mediaSummary.contains("Browsing")
+        val isImageRequest = message.mediaSummary.contains("صورة") || message.mediaSummary.contains("Image request")
+
+        _isChatGenerating.value = true
+        _isGeneratingChatImage.value = isImageRequest
+        _chatStreamingText.value = ""
+
+        chatJob = viewModelScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    repository.updateMessageText(convId, message.id, cleaned)
+                    if (idsToDelete.isNotEmpty()) {
+                        repository.deleteMessages(convId, idsToDelete)
+                    }
+                }
+
+                if (isImageRequest) {
+                    val res = geminiService.generateImage(cleaned, isArabic)
+                    withContext(NonCancellable) {
+                        res.onSuccess { bitmap ->
+                            val id = "img_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                            val path = MediaExportHelper.saveBitmapToPrivateHistory(appContext, userId, id, bitmap)
+                            val now = System.currentTimeMillis()
+                            cacheDao.upsertGeneratedImage(
+                                GeneratedImageEntity(
+                                    id = id,
+                                    userId = userId,
+                                    prompt = cleaned,
+                                    filePath = path,
+                                    aspectRatio = "1:1",
+                                    createdAtMs = now
+                                )
+                            )
+                            val item = GeneratedImageItem(id, cleaned, path, now, "1:1")
+                            _imageGenState.value = ImageGenState.Success(bitmap, cleaned, item)
+                            repository.addMessage(
+                                conversationId = convId,
+                                role = MessageRole.MODEL,
+                                text = if (isArabic) "تم إنشاء الصورة: $cleaned" else "Generated image: $cleaned",
+                                mediaCount = 1,
+                                mediaSummary = "generated_image:$id"
+                            )
+                            refreshStorageUsage()
+                        }.onFailure { err ->
+                            val errMsg = err.message ?: if (isArabic) "فشل إنشاء الصورة." else "Image generation failed."
+                            repository.addMessage(convId, MessageRole.ERROR, errMsg)
+                            _errorBanner.value = errMsg
+                        }
+                    }
+                    return@launch
+                }
+
+                val memEnabled = _memoryEnabled.value
+                val savedMemories = if (memEnabled) cacheDao.getMemories(userId) else emptyList()
+                val recentCrossMessages = if (memEnabled) {
+                    cacheDao.getRecentMessagesForUser(userId, limit = 16)
+                        .filter { it.conversationId != convId }
+                        .take(10)
+                } else emptyList()
+
+                if (memEnabled) {
+                    val candidates = LocalFallbackAi.extractCandidateMemories(cleaned)
+                    withContext(NonCancellable) {
+                        for (fact in candidates) {
+                            if (savedMemories.none { it.content.equals(fact, ignoreCase = true) }) {
+                                cacheDao.upsertMemory(
+                                    MemoryEntity(
+                                        id = "mem_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                                        userId = userId,
+                                        content = fact,
+                                        category = "auto",
+                                        updatedAtMs = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val updatedMemories = if (memEnabled) cacheDao.getMemories(userId) else emptyList()
+                val result = geminiService.streamChatReply(
+                    history = historyBefore,
+                    userPrompt = cleaned,
+                    attachments = emptyList(),
+                    profile = userProfile.value,
+                    isArabic = isArabic,
+                    memoryEnabled = memEnabled,
+                    memories = updatedMemories,
+                    recentConversations = chatConversations.value,
+                    recentCrossMessages = recentCrossMessages,
+                    browsingMode = isBrowsing,
+                    onDelta = { partial -> _chatStreamingText.value = partial }
+                )
+
+                withContext(NonCancellable) {
+                    result.onSuccess { reply ->
+                        repository.addMessage(
+                            conversationId = convId,
+                            role = MessageRole.MODEL,
+                            text = reply,
+                            mediaSummary = if (isBrowsing) "browsing_links" else null
+                        )
                     }.onFailure { err ->
                         val errMsg = err.message ?: if (isArabic) "فشل الاتصال بالنموذج." else "Generation failed."
                         repository.addMessage(convId, MessageRole.ERROR, errMsg)
@@ -568,6 +834,76 @@ class AstroViewModel(
                 throw e
             } finally {
                 _isChatGenerating.value = false
+                _isGeneratingChatImage.value = false
+                _chatStreamingText.value = ""
+            }
+        }
+    }
+
+    private fun sendImagePromptInChat(prompt: String, isArabic: Boolean) {
+        _isChatGenerating.value = true
+        _isGeneratingChatImage.value = true
+        _chatStreamingText.value = ""
+        _chatToolMode.value = ChatToolMode.NORMAL
+
+        chatJob = viewModelScope.launch {
+            try {
+                val convId = withContext(NonCancellable) {
+                    val resolved = _activeChatConversationId.value ?: run {
+                        repository.createConversation(
+                            mode = ConversationMode.CHAT,
+                            title = prompt.take(48)
+                        ).getOrElse { err ->
+                            _errorBanner.value = err.localizedMessage ?: "Failed to create conversation."
+                            return@withContext null
+                        }.also { setActiveChatConv(it) }
+                    }
+                    repository.addMessage(
+                        conversationId = resolved,
+                        role = MessageRole.USER,
+                        text = prompt,
+                        mediaSummary = if (isArabic) "🎨 طلب إنشاء صورة" else "🎨 Image request"
+                    )
+                    resolved
+                } ?: return@launch
+
+                val res = geminiService.generateImage(prompt, isArabic)
+                withContext(NonCancellable) {
+                    res.onSuccess { bitmap ->
+                        val id = "img_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                        val path = MediaExportHelper.saveBitmapToPrivateHistory(appContext, userId, id, bitmap)
+                        val now = System.currentTimeMillis()
+                        cacheDao.upsertGeneratedImage(
+                            GeneratedImageEntity(
+                                id = id,
+                                userId = userId,
+                                prompt = prompt,
+                                filePath = path,
+                                aspectRatio = "1:1",
+                                createdAtMs = now
+                            )
+                        )
+                        val item = GeneratedImageItem(id, prompt, path, now, "1:1")
+                        _imageGenState.value = ImageGenState.Success(bitmap, prompt, item)
+                        repository.addMessage(
+                            conversationId = convId,
+                            role = MessageRole.MODEL,
+                            text = if (isArabic) "تم إنشاء الصورة: $prompt" else "Generated image: $prompt",
+                            mediaCount = 1,
+                            mediaSummary = "generated_image:$id"
+                        )
+                        refreshStorageUsage()
+                    }.onFailure { err ->
+                        val errMsg = err.message ?: if (isArabic) "فشل إنشاء الصورة." else "Image generation failed."
+                        repository.addMessage(convId, MessageRole.ERROR, errMsg)
+                        _errorBanner.value = errMsg
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isChatGenerating.value = false
+                _isGeneratingChatImage.value = false
                 _chatStreamingText.value = ""
             }
         }
@@ -981,6 +1317,7 @@ class AstroViewModel(
             repository.wipeAllUserData()
                 .onSuccess {
                     withContext(Dispatchers.IO) {
+                        cacheDao.wipeUserMemories(userId)
                         val safeUid = userId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "default" }
                         File(appContext.filesDir, "astro_projects/$safeUid").deleteRecursively()
                         File(appContext.filesDir, "generated_images/$safeUid").deleteRecursively()

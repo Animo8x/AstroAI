@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.AiProviderMode
 import com.example.data.model.ConversationMode
 import com.example.data.model.MessageRole
 import com.example.data.model.StageStatus
@@ -106,6 +108,8 @@ fun StudioScreen(
     val validationNotes by viewModel.lastValidationNotes.collectAsStateWithLifecycle()
     val versions by viewModel.activeProjectVersions.collectAsStateWithLifecycle()
     val files by viewModel.activeProjectFiles.collectAsStateWithLifecycle()
+    val providerMode by viewModel.providerMode.collectAsStateWithLifecycle()
+    val isLocalFallback = providerMode == AiProviderMode.LOCAL_FALLBACK
 
     val activeProject = remember(projects, activeProjectId) {
         projects.firstOrNull { it.id == activeProjectId }
@@ -350,6 +354,31 @@ fun StudioScreen(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (isLocalFallback) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.WifiOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = strings.localFallbackNotice,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = promptText,
                     onValueChange = { promptText = it },
@@ -373,7 +402,7 @@ fun StudioScreen(
                             promptText = ""
                             viewModel.submitStudioPrompt(req, strings.isArabic)
                         },
-                        enabled = promptText.isNotBlank() && !isGenerating,
+                        enabled = promptText.isNotBlank() && !isGenerating && !isLocalFallback,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)

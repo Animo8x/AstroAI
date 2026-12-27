@@ -24,19 +24,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -45,6 +56,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -63,6 +76,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,6 +91,8 @@ import com.example.data.local.AstroLocalRepository
 import com.example.data.local.SecureKeyStore
 import com.example.data.model.AccentColorOption
 import com.example.data.model.AppThemePreset
+import com.example.data.model.Conversation
+import com.example.data.model.ConversationMode
 import com.example.data.model.StudioProject
 import com.example.data.model.ThemeMode
 import com.example.ui.components.AstroBrandMark
@@ -86,7 +102,6 @@ import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.CodeEditorScreen
-import com.example.ui.screens.ImageGeneratorScreen
 import com.example.ui.screens.NameOnboardingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StudioScreen
@@ -302,11 +317,18 @@ private fun AstroAppShell(
                 return@AstroAITheme
             }
 
-            var selectedNavTab by remember { mutableIntStateOf(0) } // 0=Workspace, 1=Images, 2=Settings
+            var selectedNavTab by remember { mutableIntStateOf(0) } // 0=Workspace, 1=Settings
             var studioOverlay by remember { mutableStateOf<StudioOverlay>(StudioOverlay.None) }
             val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
             val coroutineScope = rememberCoroutineScope()
             val snackbarHostState = remember { SnackbarHostState() }
+            val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+            val chatConversations by viewModel.chatConversations.collectAsStateWithLifecycle()
+            val studioConversations by viewModel.studioConversations.collectAsStateWithLifecycle()
+            val activeChatConvId by viewModel.activeChatConversationId.collectAsStateWithLifecycle()
+            val activeStudioConvId by viewModel.activeStudioConversationId.collectAsStateWithLifecycle()
+            val projects by viewModel.projects.collectAsStateWithLifecycle()
 
             LaunchedEffect(statusBanner) {
                 statusBanner?.let { msg ->
@@ -344,127 +366,402 @@ private fun AstroAppShell(
                 StudioOverlay.None -> {
                     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-                    Scaffold(
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        snackbarHost = {
-                            SnackbarHost(
-                                hostState = snackbarHostState,
-                                modifier = Modifier.imePadding()
-                            )
-                        },
-                        topBar = {
-                            if (selectedNavTab == 0) {
-                                TopModeSwitcherHeader(
-                                    currentPage = pagerState.currentPage,
-                                    chatLabel = strings.modeChat,
-                                    studioLabel = strings.modeStudio,
-                                    onSelectPage = { page ->
-                                        coroutineScope.launch { pagerState.animateScrollToPage(page) }
+                    ModalNavigationDrawer(
+                        drawerState = drawerState,
+                        gesturesEnabled = !isImeVisible,
+                        drawerContent = {
+                            HistoryDrawerContent(
+                                chatConversations = chatConversations,
+                                studioConversations = studioConversations,
+                                projects = projects,
+                                activeChatId = activeChatConvId,
+                                activeStudioId = activeStudioConvId,
+                                onNewChat = {
+                                    viewModel.startNewChat()
+                                    selectedNavTab = 0
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(0)
+                                        drawerState.close()
                                     }
-                                )
-                            } else {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    modifier = Modifier.fillMaxWidth().statusBarsPadding()
-                                ) {
-                                    Spacer(Modifier.height(8.dp))
+                                },
+                                onSelectChat = { conv ->
+                                    viewModel.selectChatConversation(conv.id)
+                                    selectedNavTab = 0
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(0)
+                                        drawerState.close()
+                                    }
+                                },
+                                onDeleteChat = { conv ->
+                                    viewModel.deleteConversation(conv.id, ConversationMode.CHAT)
+                                },
+                                onNewStudio = {
+                                    viewModel.startNewStudioProject()
+                                    selectedNavTab = 0
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(1)
+                                        drawerState.close()
+                                    }
+                                },
+                                onSelectStudio = { conv ->
+                                    val linked = projects.firstOrNull {
+                                        it.id == conv.projectId || it.conversationId == conv.id
+                                    }
+                                    viewModel.selectStudioConversation(conv.id, linked?.id)
+                                    selectedNavTab = 0
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(1)
+                                        drawerState.close()
+                                    }
+                                },
+                                onDeleteStudio = { conv ->
+                                    viewModel.deleteConversation(conv.id, ConversationMode.STUDIO)
                                 }
-                            }
-                        },
-                        bottomBar = {
-                            if (!isImeVisible) {
-                                NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 0.dp
-                                ) {
-                                    NavigationBarItem(
-                                        selected = selectedNavTab == 0,
-                                        onClick = { selectedNavTab = 0 },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selectedNavTab == 0) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
-                                                contentDescription = strings.appName
-                                            )
-                                        },
-                                        label = { Text(if (pagerState.currentPage == 0) strings.modeChat else "Studio") },
-                                        modifier = Modifier.testTag("nav_workspace")
-                                    )
-                                    NavigationBarItem(
-                                        selected = selectedNavTab == 1,
-                                        onClick = { selectedNavTab = 1 },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selectedNavTab == 1) Icons.Filled.Image else Icons.Outlined.Image,
-                                                contentDescription = strings.tabImages
-                                            )
-                                        },
-                                        label = { Text(strings.tabImages) },
-                                        modifier = Modifier.testTag("nav_images")
-                                    )
-                                    NavigationBarItem(
-                                        selected = selectedNavTab == 2,
-                                        onClick = { selectedNavTab = 2 },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selectedNavTab == 2) Icons.Filled.Settings else Icons.Outlined.Settings,
-                                                contentDescription = strings.tabSettings
-                                            )
-                                        },
-                                        label = { Text(strings.tabSettings) },
-                                        modifier = Modifier.testTag("nav_settings")
-                                    )
-                                }
-                            }
+                            )
                         }
-                    ) { innerPadding ->
-                        val contentModifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                            .consumeWindowInsets(innerPadding)
-                            .imePadding()
-
-                        when (selectedNavTab) {
-                            0 -> {
-                                // Swipeable top switcher between Chat and HTML Studio
-                                HorizontalPager(
-                                    state = pagerState,
-                                    modifier = contentModifier
-                                ) { page ->
-                                    if (page == 0) {
-                                        ChatScreen(viewModel = viewModel)
-                                    } else {
-                                        StudioScreen(
-                                            viewModel = viewModel,
-                                            onOpenPreview = { proj ->
-                                                viewModel.selectProject(proj)
-                                                studioOverlay = StudioOverlay.Preview(proj)
+                    ) {
+                        Scaffold(
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            snackbarHost = {
+                                SnackbarHost(
+                                    hostState = snackbarHostState,
+                                    modifier = Modifier.imePadding()
+                                )
+                            },
+                            topBar = {
+                                if (selectedNavTab == 0) {
+                                    TopModeSwitcherHeader(
+                                        currentPage = pagerState.currentPage,
+                                        chatLabel = strings.modeChat,
+                                        studioLabel = strings.modeStudio,
+                                        onOpenHistoryDrawer = {
+                                            coroutineScope.launch { drawerState.open() }
+                                        },
+                                        onSelectPage = { page ->
+                                            coroutineScope.launch { pagerState.animateScrollToPage(page) }
+                                        }
+                                    )
+                                } else {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier.fillMaxWidth().statusBarsPadding()
+                                    ) {
+                                        Spacer(Modifier.height(8.dp))
+                                    }
+                                }
+                            },
+                            bottomBar = {
+                                if (!isImeVisible) {
+                                    NavigationBar(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        NavigationBarItem(
+                                            selected = selectedNavTab == 0,
+                                            onClick = { selectedNavTab = 0 },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selectedNavTab == 0) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
+                                                    contentDescription = strings.appName
+                                                )
                                             },
-                                            onOpenCodeEditor = { proj ->
-                                                viewModel.selectProject(proj)
-                                                studioOverlay = StudioOverlay.Editor(proj)
-                                            }
+                                            label = { Text(if (pagerState.currentPage == 0) strings.modeChat else "Studio") },
+                                            modifier = Modifier.testTag("nav_workspace")
+                                        )
+                                        NavigationBarItem(
+                                            selected = selectedNavTab == 1,
+                                            onClick = { selectedNavTab = 1 },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selectedNavTab == 1) Icons.Filled.Settings else Icons.Outlined.Settings,
+                                                    contentDescription = strings.tabSettings
+                                                )
+                                            },
+                                            label = { Text(strings.tabSettings) },
+                                            modifier = Modifier.testTag("nav_settings")
                                         )
                                     }
                                 }
                             }
-                            1 -> ImageGeneratorScreen(
-                                viewModel = viewModel,
-                                modifier = contentModifier
-                            )
-                            2 -> SettingsScreen(
-                                userEmail = userEmail,
-                                userDisplayName = userDisplayName,
-                                viewModel = viewModel,
-                                onSignOut = onSignOut,
-                                isGuestMode = isGuestMode,
-                                onGuestSignInSuccess = onGuestSignInSuccess,
-                                onAccountSwitched = onAccountSwitched,
-                                onSwitchToGuestMode = onSwitchToGuestMode,
-                                modifier = contentModifier
-                            )
+                        ) { innerPadding ->
+                            val contentModifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding)
+                                .imePadding()
+
+                            when (selectedNavTab) {
+                                0 -> {
+                                    // Swipeable top switcher between Chat and HTML Studio
+                                    HorizontalPager(
+                                        state = pagerState,
+                                        modifier = contentModifier
+                                    ) { page ->
+                                        if (page == 0) {
+                                            ChatScreen(viewModel = viewModel)
+                                        } else {
+                                            StudioScreen(
+                                                viewModel = viewModel,
+                                                onOpenPreview = { proj ->
+                                                    viewModel.selectProject(proj)
+                                                    studioOverlay = StudioOverlay.Preview(proj)
+                                                },
+                                                onOpenCodeEditor = { proj ->
+                                                    viewModel.selectProject(proj)
+                                                    studioOverlay = StudioOverlay.Editor(proj)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                1 -> SettingsScreen(
+                                    userEmail = userEmail,
+                                    userDisplayName = userDisplayName,
+                                    viewModel = viewModel,
+                                    onSignOut = onSignOut,
+                                    isGuestMode = isGuestMode,
+                                    onGuestSignInSuccess = onGuestSignInSuccess,
+                                    onAccountSwitched = onAccountSwitched,
+                                    onSwitchToGuestMode = onSwitchToGuestMode,
+                                    modifier = contentModifier
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryDrawerContent(
+    chatConversations: List<Conversation>,
+    studioConversations: List<Conversation>,
+    projects: List<StudioProject>,
+    activeChatId: String?,
+    activeStudioId: String?,
+    onNewChat: () -> Unit,
+    onSelectChat: (Conversation) -> Unit,
+    onDeleteChat: (Conversation) -> Unit,
+    onNewStudio: () -> Unit,
+    onSelectStudio: (Conversation) -> Unit,
+    onDeleteStudio: (Conversation) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    ModalDrawerSheet(
+        modifier = Modifier.widthIn(max = 320.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AstroBrandMark(tint = MaterialTheme.colorScheme.onSurface, size = 26.dp)
+                    Text(
+                        text = "AstroAI",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = AstroDisplayFamily,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+                IconButton(
+                    onClick = onNewChat,
+                    modifier = Modifier.testTag("drawer_new_chat_button")
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = strings.newChat)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(8.dp))
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Section 1: Chat History
+                item(key = "header_chat") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.ChatBubbleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = strings.chatHistorySection,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        TextButton(onClick = onNewChat) {
+                            Text(strings.newChat, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                if (chatConversations.isEmpty()) {
+                    item(key = "empty_chat") {
+                        Text(
+                            text = strings.noChatsYet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                        )
+                    }
+                } else {
+                    items(chatConversations, key = { "chat_${it.id}" }) { conv ->
+                        DrawerHistoryRow(
+                            title = conv.title,
+                            subtitle = null,
+                            selected = conv.id == activeChatId,
+                            onSelect = { onSelectChat(conv) },
+                            onDelete = { onDeleteChat(conv) },
+                            deleteLabel = strings.delete
+                        )
+                    }
+                }
+
+                item(key = "divider_mid") {
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                // Section 2: HTML Studio History
+                item(key = "header_studio") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Code,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = strings.studioHistorySection,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        TextButton(onClick = onNewStudio) {
+                            Text(strings.newProject, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                if (studioConversations.isEmpty()) {
+                    item(key = "empty_studio") {
+                        Text(
+                            text = strings.noStudioHistoryYet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                        )
+                    }
+                } else {
+                    items(studioConversations, key = { "studio_${it.id}" }) { conv ->
+                        val linked = projects.firstOrNull {
+                            it.id == conv.projectId || it.conversationId == conv.id
+                        }
+                        DrawerHistoryRow(
+                            title = linked?.name ?: conv.title,
+                            subtitle = linked?.let { "v${it.currentVersion}" },
+                            selected = conv.id == activeStudioId,
+                            onSelect = { onSelectStudio(conv) },
+                            onDelete = { onDeleteStudio(conv) },
+                            deleteLabel = strings.delete
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerHistoryRow(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit,
+    deleteLabel: String
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                RoundedCornerShape(10.dp)
+            )
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onSelect),
+        color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = deleteLabel,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -475,8 +772,10 @@ private fun TopModeSwitcherHeader(
     currentPage: Int,
     chatLabel: String,
     studioLabel: String,
+    onOpenHistoryDrawer: () -> Unit,
     onSelectPage: (Int) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
@@ -486,15 +785,27 @@ private fun TopModeSwitcherHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                AstroBrandMark(tint = MaterialTheme.colorScheme.onSurface, size = 24.dp)
+                // 3-dots history drawer button at top-start (top-right in Arabic RTL)
+                IconButton(
+                    onClick = onOpenHistoryDrawer,
+                    modifier = Modifier.testTag("top_history_drawer_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = strings.historyTitle,
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                AstroBrandMark(tint = MaterialTheme.colorScheme.onSurface, size = 22.dp)
+                Spacer(Modifier.width(4.dp))
                 Text(
                     text = "AstroAI",
                     style = MaterialTheme.typography.titleMedium.copy(

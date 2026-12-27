@@ -50,6 +50,15 @@ interface AstroDataSource {
         mediaCount: Int = 0,
         mediaSummary: String? = null
     ): Result<String>
+    suspend fun updateMessageText(
+        conversationId: String,
+        messageId: String,
+        newText: String
+    ): Result<Unit>
+    suspend fun deleteMessages(
+        conversationId: String,
+        messageIds: List<String>
+    ): Result<Unit>
 
     fun observeProjects(): Flow<List<StudioProject>>
     fun observeProjectFiles(projectId: String): Flow<List<ProjectFile>>

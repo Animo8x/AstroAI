@@ -23,6 +23,7 @@ private const val PREFS_NAME = "astroai_secure_prefs"
 private const val PREF_CIPHER_KEY = "enc_gemini_api_key"
 private const val PREF_IV = "enc_gemini_api_iv"
 private const val PREF_USE_CUSTOM = "use_custom_api_key"
+private const val PREF_PROVIDER_MODE = "ai_provider_mode"
 private const val PREF_KEY_SUFFIX = "key_last4"
 
 /**
@@ -69,6 +70,7 @@ class SecureKeyStore(context: Context) {
                 .putString(PREF_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
                 .putString(PREF_KEY_SUFFIX, last4)
                 .putBoolean(PREF_USE_CUSTOM, true)
+                .putString(PREF_PROVIDER_MODE, AiProviderMode.CUSTOM_API_KEY.name)
                 .commit()
             Result.success(Unit)
         } catch (e: Exception) {
@@ -103,23 +105,45 @@ class SecureKeyStore(context: Context) {
     }
 
     fun getProviderMode(): AiProviderMode {
-        return if (hasSavedKey() && prefs.getBoolean(PREF_USE_CUSTOM, false)) {
-            AiProviderMode.CUSTOM_API_KEY
-        } else {
-            AiProviderMode.FIREBASE_AI_LOGIC
+        val saved = prefs.getString(PREF_PROVIDER_MODE, null)
+        return when (saved) {
+            AiProviderMode.LOCAL_FALLBACK.name -> AiProviderMode.LOCAL_FALLBACK
+            AiProviderMode.CUSTOM_API_KEY.name -> if (hasSavedKey()) AiProviderMode.CUSTOM_API_KEY else AiProviderMode.FIREBASE_AI_LOGIC
+            AiProviderMode.FIREBASE_AI_LOGIC.name -> AiProviderMode.FIREBASE_AI_LOGIC
+            else -> if (hasSavedKey() && prefs.getBoolean(PREF_USE_CUSTOM, false)) {
+                AiProviderMode.CUSTOM_API_KEY
+            } else {
+                AiProviderMode.FIREBASE_AI_LOGIC
+            }
         }
     }
 
+    fun setProviderMode(mode: AiProviderMode) {
+        val resolved = if (mode == AiProviderMode.CUSTOM_API_KEY && !hasSavedKey()) {
+            AiProviderMode.FIREBASE_AI_LOGIC
+        } else mode
+        prefs.edit()
+            .putString(PREF_PROVIDER_MODE, resolved.name)
+            .putBoolean(PREF_USE_CUSTOM, resolved == AiProviderMode.CUSTOM_API_KEY)
+            .commit()
+    }
+
     fun setUseCustomKey(enabled: Boolean) {
-        prefs.edit().putBoolean(PREF_USE_CUSTOM, enabled && hasSavedKey()).commit()
+        setProviderMode(if (enabled && hasSavedKey()) AiProviderMode.CUSTOM_API_KEY else AiProviderMode.FIREBASE_AI_LOGIC)
     }
 
     fun deleteApiKey() {
+        val nextMode = if (getProviderMode() == AiProviderMode.LOCAL_FALLBACK) {
+            AiProviderMode.LOCAL_FALLBACK
+        } else {
+            AiProviderMode.FIREBASE_AI_LOGIC
+        }
         prefs.edit()
             .remove(PREF_CIPHER_KEY)
             .remove(PREF_IV)
             .remove(PREF_KEY_SUFFIX)
             .putBoolean(PREF_USE_CUSTOM, false)
+            .putString(PREF_PROVIDER_MODE, nextMode.name)
             .commit()
     }
 }

@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "cached_conversations")
@@ -93,6 +95,15 @@ data class LocalProjectVersionEntity(
     val createdAtMs: Long
 )
 
+@Entity(tableName = "memory_items")
+data class MemoryEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val content: String,
+    val category: String,
+    val updatedAtMs: Long
+)
+
 @Dao
 interface AstroCacheDao {
     // Profiles (used for Guest Mode persistence)
@@ -128,11 +139,20 @@ interface AstroCacheDao {
     @Query("SELECT * FROM cached_messages WHERE userId = :userId AND conversationId = :conversationId ORDER BY createdAtMs ASC")
     fun observeMessages(userId: String, conversationId: String): Flow<List<CachedMessageEntity>>
 
+    @Query("SELECT * FROM cached_messages WHERE userId = :userId AND role IN ('USER', 'MODEL') ORDER BY createdAtMs DESC LIMIT :limit")
+    suspend fun getRecentMessagesForUser(userId: String, limit: Int = 20): List<CachedMessageEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessages(items: List<CachedMessageEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessage(item: CachedMessageEntity)
+
+    @Query("UPDATE cached_messages SET text = :newText WHERE userId = :userId AND id = :messageId")
+    suspend fun updateMessageText(userId: String, messageId: String, newText: String)
+
+    @Query("DELETE FROM cached_messages WHERE userId = :userId AND id = :messageId")
+    suspend fun deleteMessageById(userId: String, messageId: String)
 
     @Query("DELETE FROM cached_messages WHERE userId = :userId AND conversationId = :conversationId")
     suspend fun deleteMessagesForConversation(userId: String, conversationId: String)
@@ -186,6 +206,22 @@ interface AstroCacheDao {
     @Query("DELETE FROM generated_images WHERE userId = :userId AND id = :id")
     suspend fun deleteGeneratedImage(userId: String, id: String)
 
+    // Persistent Memory Items
+    @Query("SELECT * FROM memory_items WHERE userId = :userId ORDER BY updatedAtMs DESC")
+    fun observeMemories(userId: String): Flow<List<MemoryEntity>>
+
+    @Query("SELECT * FROM memory_items WHERE userId = :userId ORDER BY updatedAtMs DESC")
+    suspend fun getMemories(userId: String): List<MemoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMemory(item: MemoryEntity)
+
+    @Query("DELETE FROM memory_items WHERE userId = :userId AND id = :id")
+    suspend fun deleteMemory(userId: String, id: String)
+
+    @Query("DELETE FROM memory_items WHERE userId = :userId")
+    suspend fun wipeUserMemories(userId: String)
+
     // User wipes
     @Query("DELETE FROM cached_conversations WHERE userId = :userId")
     suspend fun wipeUserConversations(userId: String)
@@ -214,9 +250,10 @@ interface AstroCacheDao {
         CachedProjectFileEntity::class,
         GeneratedImageEntity::class,
         LocalProfileEntity::class,
-        LocalProjectVersionEntity::class
+        LocalProjectVersionEntity::class,
+        MemoryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AstroDatabase : RoomDatabase() {
@@ -226,13 +263,34 @@ abstract class AstroDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AstroDatabase? = null
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `memory_items` (
+                        `id` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AstroDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AstroDatabase::class.java,
                     "astroai_local_cache.db"
-                ).fallbackToDestructiveMigration(true).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_2_3)
+                    .fallbackToDestructiveMigration(true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

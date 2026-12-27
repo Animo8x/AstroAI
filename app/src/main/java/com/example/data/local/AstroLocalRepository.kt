@@ -253,6 +253,37 @@ class AstroLocalRepository(
         }
     }
 
+    override suspend fun updateMessageText(
+        conversationId: String,
+        messageId: String,
+        newText: String
+    ): Result<Unit> {
+        return try {
+            val cleaned = newText.trim().take(99_000)
+            cacheDao.updateMessageText(userId, messageId, cleaned)
+            cacheDao.getConversation(userId, conversationId)?.let { conv ->
+                cacheDao.upsertConversation(conv.copy(updatedAtMs = System.currentTimeMillis()))
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteMessages(
+        conversationId: String,
+        messageIds: List<String>
+    ): Result<Unit> {
+        return try {
+            for (msgId in messageIds) {
+                cacheDao.deleteMessageById(userId, msgId)
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     override fun observeProjects(): Flow<List<StudioProject>> =
         cacheDao.observeProjects(userId).map { list ->
             list.map { p ->

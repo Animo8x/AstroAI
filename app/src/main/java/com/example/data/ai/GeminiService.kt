@@ -4,10 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
+import com.example.data.local.CachedMessageEntity
+import com.example.data.local.MemoryEntity
 import com.example.data.local.SecureKeyStore
 import com.example.data.model.AiProviderMode
 import com.example.data.model.AttachedMedia
 import com.example.data.model.ChatMessage
+import com.example.data.model.Conversation
 import com.example.data.model.FileLanguage
 import com.example.data.model.MessageRole
 import com.example.data.model.PersonaStyle
@@ -42,6 +45,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "GeminiService"
@@ -96,7 +100,12 @@ class GeminiService(
             .build()
     }
 
-    private fun buildSystemInstructionText(profile: UserProfile?, modeLabel: String): String {
+    private fun buildSystemInstructionText(
+        profile: UserProfile?,
+        modeLabel: String,
+        memoryContext: String? = null,
+        browsingMode: Boolean = false
+    ): String {
         val style = profile?.persona ?: PersonaStyle.PROFESSIONAL
         val styleGuidance = when (style) {
             PersonaStyle.PROFESSIONAL -> "Be clear, direct, accurate, and professional without stiff or overly robotic phrasing."
@@ -115,14 +124,30 @@ class GeminiService(
             "\nUser custom instructions:\n$it"
         } ?: ""
 
+        val memoryBlock = memoryContext?.trim()?.takeIf { it.isNotBlank() }?.let {
+            "\n\nSaved User Memory & Recent Conversation Context (use this naturally when relevant to recognize what the user previously told you):\n$it"
+        } ?: ""
+
+        val browsingBlock = if (browsingMode) {
+            """
+
+BROWSING & WEB LINKS MODE IS ACTIVE:
+- The user wants real websites, platforms, resources, or search results they can tap to open in Chrome / Google.
+- ALWAYS provide official, well-known, real URLs formatted strictly as clickable Markdown links: [Site Name](https://example.com).
+- Include a brief 1-line description next to each link.
+- For example, for social media sites include official links like [YouTube](https://www.youtube.com), [Instagram](https://www.instagram.com), [X](https://x.com), [TikTok](https://www.tiktok.com), [Facebook](https://www.facebook.com), [Snapchat](https://www.snapchat.com), [Reddit](https://www.reddit.com), [LinkedIn](https://www.linkedin.com).
+- Never invent obscure or fake URLs. If unsure about a specific deep link or live news/price, link to the official homepage or Google Search link for that topic.
+            """.trimIndent()
+        } else ""
+
         return """
             You are Astro, the AI assistant inside AstroAI ($modeLabel).
             Respond in the same language the user writes in (Arabic RTL or English LTR) unless asked to translate.
-            Format responses cleanly with Markdown (headings, bullet lists, bold emphasis, and fenced code blocks with language tags).
+            Format responses cleanly with Markdown (headings, bullet lists, bold emphasis, clickable links [Title](https://...), and fenced code blocks with language tags).
             For math problems, show every step clearly.
             If a capability is unavailable or media exceeds limits, explain honestly without fabricating results.
             Persona style: $styleGuidance
-            $nameInstruction$custom
+            $nameInstruction$custom$memoryBlock$browsingBlock
         """.trimIndent()
     }
 
@@ -243,10 +268,50 @@ class GeminiService(
         attachments: List<AttachedMedia>,
         profile: UserProfile?,
         isArabic: Boolean,
+        memoryEnabled: Boolean = false,
+        memories: List<MemoryEntity> = emptyList(),
+        recentConversations: List<Conversation> = emptyList(),
+        recentCrossMessages: List<CachedMessageEntity> = emptyList(),
+        browsingMode: Boolean = false,
         onDelta: (String) -> Unit
     ): Result<String> {
-        val systemText = buildSystemInstructionText(profile, "Standard Assistant Mode")
-        return if (secureKeyStore.getProviderMode() == AiProviderMode.CUSTOM_API_KEY) {
+        val provider = secureKeyStore.getProviderMode()
+        if (provider == AiProviderMode.LOCAL_FALLBACK) {
+            if (browsingMode) {
+                val msg = if (isArabic) {
+                    "🌐 وضع **التصفح** يحتاج اتصالاً بالإنترنت ونموذجاً سحابياً. لا يعمل التصفح في وضع **الذكاء الاصطناعي المحلي الاحتياطي**.\nيمكنك التبديل من: **الإعدادات ← إعداد Gemini API**."
+                } else {
+                    "🌐 **Browsing Mode** requires internet access and an online AI model. It is unavailable in **Local Fallback AI** mode.\nSwitch back in **Settings → Gemini API Setup**."
+                }
+                onDelta(msg)
+                return Result.success(msg)
+            }
+            val offlineReply = LocalFallbackAi.reply(
+                userPrompt = userPrompt,
+                history = history,
+                memories = memories,
+                recentConversations = recentConversations,
+                recentCrossMessages = recentCrossMessages,
+                memoryEnabled = memoryEnabled,
+                profile = profile,
+                isArabic = isArabic
+            )
+            onDelta(offlineReply)
+            return Result.success(offlineReply)
+        }
+
+        val memoryContext = if (memoryEnabled) {
+            buildMemoryContext(memories, recentConversations, recentCrossMessages)
+        } else null
+
+        val systemText = buildSystemInstructionText(
+            profile = profile,
+            modeLabel = if (browsingMode) "Web Browsing & Links Mode" else "Standard Assistant Mode",
+            memoryContext = memoryContext,
+            browsingMode = browsingMode
+        )
+
+        val result = if (provider == AiProviderMode.CUSTOM_API_KEY) {
             callCustomKeyGenerate(
                 systemText = systemText,
                 history = history,
@@ -264,6 +329,68 @@ class GeminiService(
                 isArabic = isArabic,
                 onDelta = onDelta
             )
+        }
+
+        return if (browsingMode && result.isSuccess) {
+            val base = result.getOrThrow()
+            val encoded = try {
+                URLEncoder.encode(userPrompt.trim().take(120), "UTF-8")
+            } catch (_: Exception) {
+                ""
+            }
+            val finalReply = if (encoded.isNotBlank() && !base.contains("google.com/search")) {
+                val searchLabel = if (isArabic) "🔍 البحث مباشرة في Google" else "🔍 Search directly on Google"
+                "$base\n\n---\n[$searchLabel](https://www.google.com/search?q=$encoded)"
+            } else base
+            Result.success(finalReply)
+        } else result
+    }
+
+    private fun buildMemoryContext(
+        memories: List<MemoryEntity>,
+        recentConversations: List<Conversation>,
+        recentCrossMessages: List<CachedMessageEntity>
+    ): String {
+        val sb = StringBuilder()
+        if (memories.isNotEmpty()) {
+            sb.appendLine("Saved personal facts:")
+            memories.take(30).forEach { sb.appendLine("- ${it.content}") }
+        }
+        if (recentConversations.isNotEmpty()) {
+            sb.appendLine("Recent conversation titles:")
+            recentConversations.take(10).forEach { sb.appendLine("- ${it.title}") }
+        }
+        if (recentCrossMessages.isNotEmpty()) {
+            sb.appendLine("Recent highlights from saved chats:")
+            recentCrossMessages.take(8).forEach {
+                sb.appendLine("- [${it.role}]: ${it.text.replace('\n', ' ').take(160)}")
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    /**
+     * Lightweight background memory extractor (online only). Silently returns null on any failure
+     * so it never disrupts chat UX or surfaces noisy errors.
+     */
+    suspend fun extractMemoryFactSilently(userMessage: String, existingMemories: List<String>): String? {
+        if (secureKeyStore.getProviderMode() != AiProviderMode.FIREBASE_AI_LOGIC) return null
+        if (userMessage.length < 8 || userMessage.length > 600) return null
+        return try {
+            val prompt = """
+                Extract ONE concise, durable personal fact, preference, name, project, or instruction the user explicitly wants remembered from the message below.
+                If there is NO durable personal fact worth remembering, reply with exact word: NONE
+                Do NOT repeat facts already saved: ${existingMemories.take(15).joinToString(" | ")}
+                Message: "$userMessage"
+            """.trimIndent()
+            val model = createTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, "Output only the short fact or NONE.")
+            val res = withTimeout(12_000L) { model.generateContent(prompt) }
+            val text = res.text?.trim()?.removePrefix("-")?.removePrefix("•")?.trim().orEmpty()
+            if (text.isBlank() || text.equals("NONE", ignoreCase = true) || text.length > 180) null else text
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -369,7 +496,16 @@ class GeminiService(
         prompt: String,
         isArabic: Boolean
     ): Result<Bitmap> {
-        return if (secureKeyStore.getProviderMode() == AiProviderMode.CUSTOM_API_KEY) {
+        val mode = secureKeyStore.getProviderMode()
+        if (mode == AiProviderMode.LOCAL_FALLBACK) {
+            return Result.failure(
+                IllegalStateException(
+                    if (isArabic) "إنشاء الصور غير متاح في وضع الذكاء الاصطناعي المحلي الاحتياطي. بدّل الوضع من الإعدادات ← إعداد Gemini API."
+                    else "Image generation is unavailable in Local Fallback AI mode. Switch modes in Settings → Gemini API Setup."
+                )
+            )
+        }
+        return if (mode == AiProviderMode.CUSTOM_API_KEY) {
             callCustomKeyImageGen(prompt, isArabic)
         } else {
             try {
@@ -420,6 +556,14 @@ class GeminiService(
         profile: UserProfile?,
         isArabic: Boolean
     ): Result<StudioGenerationResult> {
+        if (secureKeyStore.getProviderMode() == AiProviderMode.LOCAL_FALLBACK) {
+            return Result.failure(
+                IllegalStateException(
+                    if (isArabic) "استوديو HTML غير متاح في وضع الذكاء الاصطناعي المحلي الاحتياطي. بدّل إلى الوضع السحابي من الإعدادات ← إعداد Gemini API."
+                    else "HTML Studio is unavailable in Local Fallback AI mode. Switch to online AI in Settings → Gemini API Setup."
+                )
+            )
+        }
         val isModification = existingFiles.isNotEmpty()
         val systemText = """
             You are Astro HTML Studio, a senior web game, 3D WebGL, interactive app, and frontend architect.
@@ -583,7 +727,14 @@ class GeminiService(
 
     suspend fun testConnection(isArabic: Boolean): ConnectionTestResult {
         val mode = secureKeyStore.getProviderMode()
-        return if (mode == AiProviderMode.CUSTOM_API_KEY) {
+        return if (mode == AiProviderMode.LOCAL_FALLBACK) {
+            ConnectionTestResult(
+                true,
+                if (isArabic) "الذكاء الاصطناعي المحلي الاحتياطي جاهز ويعمل بدون إنترنت."
+                else "Local Fallback AI is ready and works offline.",
+                "local-offline"
+            )
+        } else if (mode == AiProviderMode.CUSTOM_API_KEY) {
             val apiKey = secureKeyStore.decryptApiKey()
             if (apiKey.isNullOrBlank()) {
                 return ConnectionTestResult(

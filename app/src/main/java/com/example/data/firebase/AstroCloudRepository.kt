@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 class AstroCloudRepository(
@@ -295,7 +296,7 @@ class AstroCloudRepository(
                     updatedAtMs = now
                 )
             )
-            docRef.set(payload).await()
+            withTimeoutOrNull(4_000L) { docRef.set(payload).await() }
             Result.success(id)
         } catch (e: CancellationException) {
             throw e
@@ -443,14 +444,87 @@ class AstroCloudRepository(
             cacheDao.getConversation(uid, safeConvId)?.let { conv ->
                 cacheDao.upsertConversation(conv.copy(updatedAtMs = now))
             }
-            docRef.set(payload).await()
-            userDoc(uid).collection("conversations").document(safeConvId)
-                .update("updatedAt", FieldValue.serverTimestamp()).await()
+            withTimeoutOrNull(4_000L) {
+                docRef.set(payload).await()
+                userDoc(uid).collection("conversations").document(safeConvId)
+                    .update("updatedAt", FieldValue.serverTimestamp()).await()
+            }
             Result.success(msgId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateMessageText(
+        conversationId: String,
+        messageId: String,
+        newText: String
+    ): Result<Unit> {
+        var docPath = "users/unknown/conversations/$conversationId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val safeConvId = sanitizeId(conversationId)
+            val safeMsgId = sanitizeId(messageId)
+            val cleaned = newText.trim().take(99_000)
+            val docRef = userDoc(uid).collection("conversations")
+                .document(safeConvId)
+                .collection("messages")
+                .document(safeMsgId)
+            docPath = docRef.path
+            cacheDao.updateMessageText(uid, safeMsgId, cleaned)
+            cacheDao.getConversation(uid, safeConvId)?.let { conv ->
+                cacheDao.upsertConversation(conv.copy(updatedAtMs = System.currentTimeMillis()))
+            }
+            withTimeoutOrNull(4_000L) {
+                docRef.update(
+                    mapOf(
+                        "text" to cleaned,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                userDoc(uid).collection("conversations").document(safeConvId)
+                    .update("updatedAt", FieldValue.serverTimestamp()).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteMessages(
+        conversationId: String,
+        messageIds: List<String>
+    ): Result<Unit> {
+        if (messageIds.isEmpty()) return Result.success(Unit)
+        var docPath = "users/unknown/conversations/$conversationId/messages"
+        return try {
+            val uid = requireUserId()
+            val safeConvId = sanitizeId(conversationId)
+            val msgsCol = userDoc(uid).collection("conversations")
+                .document(safeConvId)
+                .collection("messages")
+            docPath = msgsCol.path
+            for (rawId in messageIds) {
+                cacheDao.deleteMessageById(uid, sanitizeId(rawId))
+            }
+            withTimeoutOrNull(4_000L) {
+                val batch = db.batch()
+                for (rawId in messageIds) {
+                    batch.delete(msgsCol.document(sanitizeId(rawId)))
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }

@@ -28,17 +28,54 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import android.net.Uri
 import com.example.data.model.FileLanguage
 import com.example.ui.theme.AstroMonoFamily
+
+data class ExtractedLink(val label: String, val url: String)
+
+fun extractMarkdownLinks(markdown: String): List<ExtractedLink> {
+    val links = mutableListOf<ExtractedLink>()
+    val mdLinkRegex = Regex("\\[([^\\]]+)]\\((https?://[^\\s)]+)\\)")
+    mdLinkRegex.findAll(markdown).forEach { m ->
+        val label = m.groupValues[1].trim()
+        val url = m.groupValues[2].trim()
+        if (label.isNotBlank() && isSafeHttpUrl(url)) {
+            links.add(ExtractedLink(label, url))
+        }
+    }
+    return links.distinctBy { it.url }
+}
+
+fun isSafeHttpUrl(raw: String): Boolean {
+    val lower = raw.trim().lowercase()
+    return lower.startsWith("https://") || lower.startsWith("http://")
+}
+
+fun openExternalUrl(context: android.content.Context, rawUrl: String) {
+    val url = rawUrl.trim()
+    if (!isSafeHttpUrl(url)) return
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}
 
 private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -56,7 +93,9 @@ fun MarkdownText(
 ) {
     val blocks = remember(markdown) { parseMarkdown(markdown) }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val linkColor = MaterialTheme.colorScheme.primary
 
     Column(
         modifier = modifier,
@@ -71,7 +110,9 @@ fun MarkdownText(
                         else -> MaterialTheme.typography.labelLarge
                     }
                     Text(
-                        text = buildInlineMarkdown(block.text, isDark),
+                        text = buildInlineMarkdown(block.text, isDark, linkColor) { url ->
+                            openExternalUrl(context, url)
+                        },
                         style = style.copy(fontWeight = FontWeight.Bold),
                         color = textColor
                     )
@@ -87,7 +128,9 @@ fun MarkdownText(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = buildInlineMarkdown(block.text, isDark),
+                            text = buildInlineMarkdown(block.text, isDark, linkColor) { url ->
+                                openExternalUrl(context, url)
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = textColor,
                             modifier = Modifier.weight(1f)
@@ -96,7 +139,9 @@ fun MarkdownText(
                 }
                 is MdBlock.Paragraph -> {
                     Text(
-                        text = buildInlineMarkdown(block.text, isDark),
+                        text = buildInlineMarkdown(block.text, isDark, linkColor) { url ->
+                            openExternalUrl(context, url)
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = textColor
                     )
@@ -247,13 +292,64 @@ private fun parseMarkdown(raw: String): List<MdBlock> {
     return result
 }
 
-private fun buildInlineMarkdown(text: String, isDark: Boolean): AnnotatedString {
+private fun buildInlineMarkdown(
+    text: String,
+    isDark: Boolean,
+    linkColor: androidx.compose.ui.graphics.Color,
+    onLinkClick: (String) -> Unit
+): AnnotatedString {
     val inlineCodeBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF26262E)
     else androidx.compose.ui.graphics.Color(0xFFE7E7EE)
+    val linkStyle = TextLinkStyles(
+        style = SpanStyle(
+            color = linkColor,
+            textDecoration = TextDecoration.Underline,
+            fontWeight = FontWeight.Medium
+        )
+    )
     return buildAnnotatedString {
         var idx = 0
         while (idx < text.length) {
             when {
+                text[idx] == '[' -> {
+                    val closeBracket = text.indexOf(']', idx + 1)
+                    if (closeBracket > idx + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
+                        val closeParen = text.indexOf(')', closeBracket + 2)
+                        if (closeParen > closeBracket + 2) {
+                            val label = text.substring(idx + 1, closeBracket)
+                            val url = text.substring(closeBracket + 2, closeParen).trim()
+                            if (isSafeHttpUrl(url)) {
+                                pushLink(LinkAnnotation.Clickable(tag = url, styles = linkStyle) {
+                                    onLinkClick(url)
+                                })
+                                append(label)
+                                pop()
+                                idx = closeParen + 1
+                                continue
+                            }
+                        }
+                    }
+                    append('[')
+                    idx++
+                }
+                text.startsWith("https://", idx) || text.startsWith("http://", idx) -> {
+                    var end = idx
+                    while (end < text.length && !text[end].isWhitespace() && text[end] !in listOf(')', ']', '>', '"', '\'')) {
+                        end++
+                    }
+                    val url = text.substring(idx, end).trimEnd('.', ',', '،', ';', ':')
+                    if (isSafeHttpUrl(url)) {
+                        pushLink(LinkAnnotation.Clickable(tag = url, styles = linkStyle) {
+                            onLinkClick(url)
+                        })
+                        append(url)
+                        pop()
+                        idx += url.length
+                    } else {
+                        append(text[idx])
+                        idx++
+                    }
+                }
                 text.startsWith("**", idx) -> {
                     val end = text.indexOf("**", idx + 2)
                     if (end > idx + 2) {
