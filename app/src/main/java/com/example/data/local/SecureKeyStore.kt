@@ -22,19 +22,36 @@ private const val GCM_TAG_BITS = 128
 private const val PREFS_NAME = "astroai_secure_prefs"
 private const val PREF_CIPHER_KEY = "enc_gemini_api_key"
 private const val PREF_IV = "enc_gemini_api_iv"
-private const val PREF_USE_CUSTOM = "use_custom_api_key"
-private const val PREF_PROVIDER_MODE = "ai_provider_mode"
 private const val PREF_KEY_SUFFIX = "key_last4"
 
+private const val PREF_OPENAI_CIPHER = "enc_openai_api_key"
+private const val PREF_OPENAI_IV = "enc_openai_api_iv"
+private const val PREF_OPENAI_SUFFIX = "openai_key_last4"
+
+private const val PREF_CLAUDE_CIPHER = "enc_claude_api_key"
+private const val PREF_CLAUDE_IV = "enc_claude_api_iv"
+private const val PREF_CLAUDE_SUFFIX = "claude_key_last4"
+
+private const val PREF_USE_CUSTOM = "use_custom_api_key"
+private const val PREF_PROVIDER_MODE = "ai_provider_mode"
+
 /**
- * Encrypts and stores an optional user-supplied Gemini API key strictly on-device
- * using a hardware/TEE-backed AES-GCM key inside Android Keystore.
+ * Encrypts and stores optional user-supplied API keys (Gemini, OpenAI/ChatGPT, Claude/Anthropic)
+ * strictly on-device using a hardware/TEE-backed AES-GCM key inside Android Keystore.
  *
- * The key is NEVER written to Firestore, NEVER logged, and NEVER returned in full
- * to display UI components.
+ * Keys are NEVER written to Firestore, NEVER logged, and NEVER returned in full to UI components.
  */
 class SecureKeyStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private data class PrefSlot(val cipherKey: String, val ivKey: String, val suffixKey: String)
+
+    private fun slotFor(mode: AiProviderMode): PrefSlot? = when (mode) {
+        AiProviderMode.CUSTOM_API_KEY -> PrefSlot(PREF_CIPHER_KEY, PREF_IV, PREF_KEY_SUFFIX)
+        AiProviderMode.OPENAI_API_KEY -> PrefSlot(PREF_OPENAI_CIPHER, PREF_OPENAI_IV, PREF_OPENAI_SUFFIX)
+        AiProviderMode.CLAUDE_API_KEY -> PrefSlot(PREF_CLAUDE_CIPHER, PREF_CLAUDE_IV, PREF_CLAUDE_SUFFIX)
+        else -> null
+    }
 
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -54,7 +71,8 @@ class SecureKeyStore(context: Context) {
         return keyGenerator.generateKey()
     }
 
-    fun saveApiKey(rawKey: String): Result<Unit> {
+    fun saveProviderKey(mode: AiProviderMode, rawKey: String): Result<Unit> {
+        val slot = slotFor(mode) ?: return Result.failure(IllegalArgumentException("Unsupported key provider."))
         val trimmed = rawKey.trim()
         if (trimmed.length < 10) {
             return Result.failure(IllegalArgumentException("API key is too short."))
@@ -66,11 +84,11 @@ class SecureKeyStore(context: Context) {
             val ciphertext = cipher.doFinal(trimmed.toByteArray(StandardCharsets.UTF_8))
             val last4 = trimmed.takeLast(4)
             prefs.edit()
-                .putString(PREF_CIPHER_KEY, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
-                .putString(PREF_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
-                .putString(PREF_KEY_SUFFIX, last4)
-                .putBoolean(PREF_USE_CUSTOM, true)
-                .putString(PREF_PROVIDER_MODE, AiProviderMode.CUSTOM_API_KEY.name)
+                .putString(slot.cipherKey, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+                .putString(slot.ivKey, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .putString(slot.suffixKey, last4)
+                .putBoolean(PREF_USE_CUSTOM, mode == AiProviderMode.CUSTOM_API_KEY)
+                .putString(PREF_PROVIDER_MODE, mode.name)
                 .commit()
             Result.success(Unit)
         } catch (e: Exception) {
@@ -79,9 +97,10 @@ class SecureKeyStore(context: Context) {
         }
     }
 
-    fun decryptApiKey(): String? {
-        val cipherB64 = prefs.getString(PREF_CIPHER_KEY, null) ?: return null
-        val ivB64 = prefs.getString(PREF_IV, null) ?: return null
+    fun decryptProviderKey(mode: AiProviderMode): String? {
+        val slot = slotFor(mode) ?: return null
+        val cipherB64 = prefs.getString(slot.cipherKey, null) ?: return null
+        val ivB64 = prefs.getString(slot.ivKey, null) ?: return null
         return try {
             val ciphertext = Base64.decode(cipherB64, Base64.NO_WRAP)
             val iv = Base64.decode(ivB64, Base64.NO_WRAP)
@@ -94,23 +113,48 @@ class SecureKeyStore(context: Context) {
         }
     }
 
-    fun hasSavedKey(): Boolean =
-        !prefs.getString(PREF_CIPHER_KEY, null).isNullOrBlank() &&
-            !prefs.getString(PREF_IV, null).isNullOrBlank()
+    fun hasSavedKey(mode: AiProviderMode): Boolean {
+        val slot = slotFor(mode) ?: return false
+        return !prefs.getString(slot.cipherKey, null).isNullOrBlank() &&
+            !prefs.getString(slot.ivKey, null).isNullOrBlank()
+    }
 
-    fun getMaskedKey(): String? {
-        if (!hasSavedKey()) return null
-        val last4 = prefs.getString(PREF_KEY_SUFFIX, null).orEmpty()
+    fun getMaskedKey(mode: AiProviderMode): String? {
+        val slot = slotFor(mode) ?: return null
+        if (!hasSavedKey(mode)) return null
+        val last4 = prefs.getString(slot.suffixKey, null).orEmpty()
         return if (last4.length == 4) "••••••••••••$last4" else "••••••••••••••••"
     }
+
+    fun deleteProviderKey(mode: AiProviderMode) {
+        val slot = slotFor(mode) ?: return
+        val current = getProviderMode()
+        val nextMode = if (current == mode) AiProviderMode.FIREBASE_AI_LOGIC else current
+        prefs.edit()
+            .remove(slot.cipherKey)
+            .remove(slot.ivKey)
+            .remove(slot.suffixKey)
+            .putBoolean(PREF_USE_CUSTOM, nextMode == AiProviderMode.CUSTOM_API_KEY)
+            .putString(PREF_PROVIDER_MODE, nextMode.name)
+            .commit()
+    }
+
+    // Backwards-compatible helpers for Gemini key
+    fun saveApiKey(rawKey: String): Result<Unit> = saveProviderKey(AiProviderMode.CUSTOM_API_KEY, rawKey)
+    fun decryptApiKey(): String? = decryptProviderKey(AiProviderMode.CUSTOM_API_KEY)
+    fun hasSavedKey(): Boolean = hasSavedKey(AiProviderMode.CUSTOM_API_KEY)
+    fun getMaskedKey(): String? = getMaskedKey(AiProviderMode.CUSTOM_API_KEY)
+    fun deleteApiKey() = deleteProviderKey(AiProviderMode.CUSTOM_API_KEY)
 
     fun getProviderMode(): AiProviderMode {
         val saved = prefs.getString(PREF_PROVIDER_MODE, null)
         return when (saved) {
             AiProviderMode.LOCAL_FALLBACK.name -> AiProviderMode.LOCAL_FALLBACK
-            AiProviderMode.CUSTOM_API_KEY.name -> if (hasSavedKey()) AiProviderMode.CUSTOM_API_KEY else AiProviderMode.FIREBASE_AI_LOGIC
+            AiProviderMode.CUSTOM_API_KEY.name -> if (hasSavedKey(AiProviderMode.CUSTOM_API_KEY)) AiProviderMode.CUSTOM_API_KEY else AiProviderMode.FIREBASE_AI_LOGIC
+            AiProviderMode.OPENAI_API_KEY.name -> if (hasSavedKey(AiProviderMode.OPENAI_API_KEY)) AiProviderMode.OPENAI_API_KEY else AiProviderMode.FIREBASE_AI_LOGIC
+            AiProviderMode.CLAUDE_API_KEY.name -> if (hasSavedKey(AiProviderMode.CLAUDE_API_KEY)) AiProviderMode.CLAUDE_API_KEY else AiProviderMode.FIREBASE_AI_LOGIC
             AiProviderMode.FIREBASE_AI_LOGIC.name -> AiProviderMode.FIREBASE_AI_LOGIC
-            else -> if (hasSavedKey() && prefs.getBoolean(PREF_USE_CUSTOM, false)) {
+            else -> if (hasSavedKey(AiProviderMode.CUSTOM_API_KEY) && prefs.getBoolean(PREF_USE_CUSTOM, false)) {
                 AiProviderMode.CUSTOM_API_KEY
             } else {
                 AiProviderMode.FIREBASE_AI_LOGIC
@@ -119,7 +163,8 @@ class SecureKeyStore(context: Context) {
     }
 
     fun setProviderMode(mode: AiProviderMode) {
-        val resolved = if (mode == AiProviderMode.CUSTOM_API_KEY && !hasSavedKey()) {
+        val needsKey = slotFor(mode) != null
+        val resolved = if (needsKey && !hasSavedKey(mode)) {
             AiProviderMode.FIREBASE_AI_LOGIC
         } else mode
         prefs.edit()
@@ -129,21 +174,6 @@ class SecureKeyStore(context: Context) {
     }
 
     fun setUseCustomKey(enabled: Boolean) {
-        setProviderMode(if (enabled && hasSavedKey()) AiProviderMode.CUSTOM_API_KEY else AiProviderMode.FIREBASE_AI_LOGIC)
-    }
-
-    fun deleteApiKey() {
-        val nextMode = if (getProviderMode() == AiProviderMode.LOCAL_FALLBACK) {
-            AiProviderMode.LOCAL_FALLBACK
-        } else {
-            AiProviderMode.FIREBASE_AI_LOGIC
-        }
-        prefs.edit()
-            .remove(PREF_CIPHER_KEY)
-            .remove(PREF_IV)
-            .remove(PREF_KEY_SUFFIX)
-            .putBoolean(PREF_USE_CUSTOM, false)
-            .putString(PREF_PROVIDER_MODE, nextMode.name)
-            .commit()
+        setProviderMode(if (enabled && hasSavedKey(AiProviderMode.CUSTOM_API_KEY)) AiProviderMode.CUSTOM_API_KEY else AiProviderMode.FIREBASE_AI_LOGIC)
     }
 }

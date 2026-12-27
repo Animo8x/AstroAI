@@ -278,11 +278,23 @@ class AstroViewModel(
     private var imageJob: Job? = null
 
     // API Key Settings state (NEVER holds raw saved key in UI state!)
-    private val _hasCustomKey = MutableStateFlow(secureKeyStore.hasSavedKey())
+    private val _hasCustomKey = MutableStateFlow(secureKeyStore.hasSavedKey(AiProviderMode.CUSTOM_API_KEY))
     val hasCustomKey: StateFlow<Boolean> = _hasCustomKey.asStateFlow()
 
-    private val _maskedApiKey = MutableStateFlow(secureKeyStore.getMaskedKey())
+    private val _maskedApiKey = MutableStateFlow(secureKeyStore.getMaskedKey(AiProviderMode.CUSTOM_API_KEY))
     val maskedApiKey: StateFlow<String?> = _maskedApiKey.asStateFlow()
+
+    private val _hasOpenAiKey = MutableStateFlow(secureKeyStore.hasSavedKey(AiProviderMode.OPENAI_API_KEY))
+    val hasOpenAiKey: StateFlow<Boolean> = _hasOpenAiKey.asStateFlow()
+
+    private val _maskedOpenAiKey = MutableStateFlow(secureKeyStore.getMaskedKey(AiProviderMode.OPENAI_API_KEY))
+    val maskedOpenAiKey: StateFlow<String?> = _maskedOpenAiKey.asStateFlow()
+
+    private val _hasClaudeKey = MutableStateFlow(secureKeyStore.hasSavedKey(AiProviderMode.CLAUDE_API_KEY))
+    val hasClaudeKey: StateFlow<Boolean> = _hasClaudeKey.asStateFlow()
+
+    private val _maskedClaudeKey = MutableStateFlow(secureKeyStore.getMaskedKey(AiProviderMode.CLAUDE_API_KEY))
+    val maskedClaudeKey: StateFlow<String?> = _maskedClaudeKey.asStateFlow()
 
     private val _providerMode = MutableStateFlow(secureKeyStore.getProviderMode())
     val providerMode: StateFlow<AiProviderMode> = _providerMode.asStateFlow()
@@ -367,12 +379,20 @@ class AstroViewModel(
 
     // ---------------- API Key Settings (Android Keystore) ----------------
 
-    fun saveCustomApiKey(rawKey: String, isArabic: Boolean) {
-        val result = secureKeyStore.saveApiKey(rawKey)
+    private fun syncApiKeyStates() {
+        _hasCustomKey.value = secureKeyStore.hasSavedKey(AiProviderMode.CUSTOM_API_KEY)
+        _maskedApiKey.value = secureKeyStore.getMaskedKey(AiProviderMode.CUSTOM_API_KEY)
+        _hasOpenAiKey.value = secureKeyStore.hasSavedKey(AiProviderMode.OPENAI_API_KEY)
+        _maskedOpenAiKey.value = secureKeyStore.getMaskedKey(AiProviderMode.OPENAI_API_KEY)
+        _hasClaudeKey.value = secureKeyStore.hasSavedKey(AiProviderMode.CLAUDE_API_KEY)
+        _maskedClaudeKey.value = secureKeyStore.getMaskedKey(AiProviderMode.CLAUDE_API_KEY)
+        _providerMode.value = secureKeyStore.getProviderMode()
+    }
+
+    fun saveProviderApiKey(mode: AiProviderMode, rawKey: String, isArabic: Boolean) {
+        val result = secureKeyStore.saveProviderKey(mode, rawKey)
         result.onSuccess {
-            _hasCustomKey.value = true
-            _maskedApiKey.value = secureKeyStore.getMaskedKey()
-            _providerMode.value = secureKeyStore.getProviderMode()
+            syncApiKeyStates()
             _connectionTestState.value = null
             _statusBanner.value = if (isArabic) "تم حفظ المفتاح مشفراً محلياً." else "API key encrypted and saved locally."
         }.onFailure { err ->
@@ -380,13 +400,19 @@ class AstroViewModel(
         }
     }
 
-    fun deleteCustomApiKey(isArabic: Boolean) {
-        secureKeyStore.deleteApiKey()
-        _hasCustomKey.value = false
-        _maskedApiKey.value = null
-        _providerMode.value = AiProviderMode.FIREBASE_AI_LOGIC
+    fun deleteProviderApiKey(mode: AiProviderMode, isArabic: Boolean) {
+        secureKeyStore.deleteProviderKey(mode)
+        syncApiKeyStates()
         _connectionTestState.value = null
-        _statusBanner.value = if (isArabic) "تم حذف المفتاح والعودة إلى Firebase AI Logic." else "API key deleted. Switched back to Firebase AI Logic."
+        _statusBanner.value = if (isArabic) "تم حذف المفتاح." else "API key deleted."
+    }
+
+    fun saveCustomApiKey(rawKey: String, isArabic: Boolean) {
+        saveProviderApiKey(AiProviderMode.CUSTOM_API_KEY, rawKey, isArabic)
+    }
+
+    fun deleteCustomApiKey(isArabic: Boolean) {
+        deleteProviderApiKey(AiProviderMode.CUSTOM_API_KEY, isArabic)
     }
 
     fun setProviderMode(mode: AiProviderMode) {

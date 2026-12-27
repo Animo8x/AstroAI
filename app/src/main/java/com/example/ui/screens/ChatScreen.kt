@@ -56,7 +56,6 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -170,15 +169,6 @@ fun ChatScreen(
         }
     }
 
-    // Zero-permission Android Photo Picker (1 video)
-    val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.attachVideo(uri, strings.isArabic)
-        }
-    }
-
     Column(modifier = modifier.fillMaxSize()) {
         // Minimal active chat header (history moved to side Drawer + top-right 3-dots)
         Row(
@@ -202,7 +192,13 @@ fun ChatScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (providerMode == AiProviderMode.LOCAL_FALLBACK) {
+                val badgeLabel = when (providerMode) {
+                    AiProviderMode.LOCAL_FALLBACK -> strings.localModeActiveChip
+                    AiProviderMode.OPENAI_API_KEY -> "ChatGPT"
+                    AiProviderMode.CLAUDE_API_KEY -> "Claude"
+                    else -> null
+                }
+                if (badgeLabel != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shape = RoundedCornerShape(8.dp)
@@ -212,14 +208,16 @@ fun ChatScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                Icons.Outlined.WifiOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (providerMode == AiProviderMode.LOCAL_FALLBACK) {
+                                Icon(
+                                    Icons.Outlined.WifiOff,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(12.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
-                                text = strings.localModeActiveChip,
+                                text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -512,17 +510,6 @@ fun ChatScreen(
                                 )
                             },
                             modifier = Modifier.testTag("attach_images_button")
-                        )
-                        DropdownMenuItem(
-                            text = { Text(strings.attachVideo) },
-                            leadingIcon = { Icon(Icons.Outlined.Videocam, contentDescription = null) },
-                            onClick = {
-                                toolsMenuExpanded = false
-                                videoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                            modifier = Modifier.testTag("attach_video_button")
                         )
                         if (generatedImages.isNotEmpty()) {
                             HorizontalDivider()
@@ -1163,7 +1150,7 @@ private fun AttachmentChip(
         } else {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = if (media.isVideo) Icons.Outlined.Videocam else Icons.Outlined.PhotoLibrary,
+                    imageVector = Icons.Outlined.PhotoLibrary,
                     contentDescription = media.displayName
                 )
             }

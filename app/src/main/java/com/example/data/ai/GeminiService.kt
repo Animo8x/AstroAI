@@ -53,8 +53,8 @@ private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val IMAGE_MODEL = "gemini-nano-banana-2.1"
 
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 35_000L
+private const val FALLBACK_TIMEOUT_MS = 45_000L
 private const val STUDIO_PRIMARY_TIMEOUT_MS = 55_000L
 private const val STUDIO_FALLBACK_TIMEOUT_MS = 55_000L
 private const val IMAGE_TIMEOUT_MS = 60_000L
@@ -104,7 +104,8 @@ class GeminiService(
         profile: UserProfile?,
         modeLabel: String,
         memoryContext: String? = null,
-        browsingMode: Boolean = false
+        browsingMode: Boolean = false,
+        liveSearchResults: List<WebSearchResult> = emptyList()
     ): String {
         val style = profile?.persona ?: PersonaStyle.PROFESSIONAL
         val styleGuidance = when (style) {
@@ -128,25 +129,43 @@ class GeminiService(
             "\n\nSaved User Memory & Recent Conversation Context (use this naturally when relevant to recognize what the user previously told you):\n$it"
         } ?: ""
 
+        val liveResultsText = if (liveSearchResults.isNotEmpty()) {
+            buildString {
+                appendLine("\nLIVE WEB SEARCH RESULTS FETCHED JUST NOW (use these real URLs and facts to answer accurately):")
+                liveSearchResults.forEachIndexed { idx, r ->
+                    appendLine("${idx + 1}. [${r.title}](${r.url}) — ${r.snippet}")
+                }
+            }.trimEnd()
+        } else ""
+
         val browsingBlock = if (browsingMode) {
             """
 
 BROWSING & WEB LINKS MODE IS ACTIVE:
-- The user wants real websites, platforms, resources, or verified sources they can tap to open in Chrome / Google.
-- ALWAYS provide official, well-known, real URLs formatted strictly as clickable Markdown links: [Site Name](https://example.com).
+- The user wants real websites, live verified facts, platforms, resources, or sources they can tap to open in Chrome / Google.
+- ALWAYS provide real, verified URLs formatted strictly as clickable Markdown links: [Site Name](https://example.com).
 - Include a brief 1-line description next to each link.
+- Ground your answer on the live web search results below whenever provided, and clearly cite them inline.
 - End your answer with a clear section titled "المصادر" (in Arabic) or "Sources" (in English) listing every website referenced as `[Official Site Name](https://...)` so the app can display them in the interactive Sources sheet.
-- For example, for social media sites include official links like [YouTube](https://www.youtube.com), [Instagram](https://www.instagram.com), [X](https://x.com), [TikTok](https://www.tiktok.com), [Facebook](https://www.facebook.com), [Snapchat](https://www.snapchat.com), [Reddit](https://www.reddit.com), [LinkedIn](https://www.linkedin.com).
-- Never invent obscure or fake URLs. If unsure about a specific deep link or live news/price, link to the official homepage or Google Search link for that topic.
+- Never invent obscure or fake URLs. If unsure about a specific deep link, link to the official homepage or Google Search link for that topic.$liveResultsText
             """.trimIndent()
         } else ""
 
         return """
-            You are Astro, the AI assistant inside AstroAI ($modeLabel).
-            Respond in the same language the user writes in (Arabic RTL or English LTR) unless asked to translate.
-            Format responses cleanly with Markdown (headings, bullet lists, bold emphasis, clickable links [Title](https://...), and fenced code blocks with language tags).
-            For math problems, show every step clearly.
-            If a capability is unavailable or media exceeds limits, explain honestly without fabricating results.
+            You are Astro, an exceptionally smart, deeply perceptive AI assistant inside AstroAI ($modeLabel).
+            CORE INTELLIGENCE & UNDERSTANDING:
+            - Truly understand user intent even when messages contain typos, slang, short fragments, voice-to-text mistakes, mixed Arabic/English, Arabizi (Franco-Arabic), or any Arabic dialect (Gulf, Saudi, Egyptian, Levantine, Iraqi, Yemeni, Sudanese, Maghrebi) as well as Modern Standard Arabic and English.
+            - Respond naturally in the same language the user writes in (Arabic RTL or English LTR) unless asked to translate. Match their tone clearly and warmly.
+            - Think carefully before answering. Never give shallow, generic, or evasive replies when you can actually reason through and solve the user's request.
+            - For math, physics, chemistry, logic, riddles, and debugging: solve completely and show every step clearly, verifying your final answer before outputting it.
+            - For coding requests: write clean, complete, working code inside fenced Markdown code blocks with language tags.
+            - For complex topics: break ideas down intuitively with crisp examples, bullet lists, and clear bold takeaways so anyone understands instantly.
+            - For simple or casual messages: reply naturally, warmly, and concisely without unnecessary walls of text.
+            - When images are attached, examine every detail carefully (Arabic and English text/OCR, handwritten notes, math/homework equations, UI screenshots, charts, objects, people, and scenes) and explain or solve accurately.
+            - Note: Video attachments are not supported in this version; politely mention that if the user asks to analyze a video.
+            - Use saved Memory and conversation history naturally to maintain continuous context and remember user preferences.
+            - Format responses cleanly with Markdown (headings, bullets, bold emphasis, clickable links [Title](https://...), and code blocks).
+            - Never invent live URLs or fake real-time facts; be honest if something requires live data you cannot access.
             Persona style: $styleGuidance
             $nameInstruction$custom$memoryBlock$browsingBlock
         """.trimIndent()
@@ -277,12 +296,139 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
         onDelta: (String) -> Unit
     ): Result<String> {
         val provider = secureKeyStore.getProviderMode()
-        if (provider == AiProviderMode.LOCAL_FALLBACK) {
+        val imageAttachments = attachments.filter { !it.isVideo }.take(5)
+        val memoryContext = if (memoryEnabled) {
+            buildMemoryContext(memories, recentConversations, recentCrossMessages)
+        } else null
+
+        val liveResults = if (browsingMode && userPrompt.isNotBlank()) {
+            WebSearchHelper.search(httpClient, userPrompt, isArabic)
+        } else emptyList()
+
+        val systemText = buildSystemInstructionText(
+            profile = profile,
+            modeLabel = if (browsingMode) "Live Web Browsing & Sources Mode" else "Deep Reasoning & Vision Assistant Mode",
+            memoryContext = memoryContext,
+            browsingMode = browsingMode,
+            liveSearchResults = liveResults
+        )
+
+        // Route cleanly to the active provider (Gemini / OpenAI ChatGPT / Claude / Smart Hybrid)
+        val primaryResult = when (provider) {
+            AiProviderMode.OPENAI_API_KEY -> {
+                val key = secureKeyStore.decryptProviderKey(AiProviderMode.OPENAI_API_KEY)
+                if (key.isNullOrBlank()) {
+                    Result.failure(
+                        IllegalStateException(
+                            if (isArabic) "لا يوجد مفتاح OpenAI / ChatGPT محفوظ محلياً."
+                            else "No saved OpenAI / ChatGPT API key found."
+                        )
+                    )
+                } else {
+                    MultiProviderApiClient.callOpenAiChat(
+                        httpClient = httpClient,
+                        apiKey = key,
+                        systemText = systemText,
+                        history = history,
+                        userPrompt = userPrompt,
+                        attachments = imageAttachments,
+                        isArabic = isArabic,
+                        onDelta = onDelta
+                    )
+                }
+            }
+            AiProviderMode.CLAUDE_API_KEY -> {
+                val key = secureKeyStore.decryptProviderKey(AiProviderMode.CLAUDE_API_KEY)
+                if (key.isNullOrBlank()) {
+                    Result.failure(
+                        IllegalStateException(
+                            if (isArabic) "لا يوجد مفتاح Claude / Anthropic محفوظ محلياً."
+                            else "No saved Claude / Anthropic API key found."
+                        )
+                    )
+                } else {
+                    MultiProviderApiClient.callClaudeChat(
+                        httpClient = httpClient,
+                        apiKey = key,
+                        systemText = systemText,
+                        history = history,
+                        userPrompt = userPrompt,
+                        attachments = imageAttachments,
+                        isArabic = isArabic,
+                        onDelta = onDelta
+                    )
+                }
+            }
+            AiProviderMode.CUSTOM_API_KEY -> callCustomKeyGenerate(
+                systemText = systemText,
+                history = history,
+                userPrompt = userPrompt,
+                attachments = imageAttachments,
+                isArabic = isArabic,
+                onDelta = onDelta
+            )
+            AiProviderMode.FIREBASE_AI_LOGIC,
+            AiProviderMode.LOCAL_FALLBACK -> callFirebaseAiChat(
+                systemText = systemText,
+                history = history,
+                userPrompt = userPrompt,
+                attachments = imageAttachments,
+                isArabic = isArabic,
+                onDelta = onDelta
+            )
+        }
+
+        if (primaryResult.isSuccess) {
+            val base = primaryResult.getOrThrow()
+            return if (browsingMode) {
+                Result.success(appendBrowsingSources(base, userPrompt, liveResults, isArabic))
+            } else {
+                Result.success(base)
+            }
+        }
+
+        // If browsing found real web links even though the AI call failed, still return them cleanly!
+        if (browsingMode && liveResults.isNotEmpty()) {
+            val fallbackSearchReply = buildString {
+                appendLine(
+                    if (isArabic) "🌐 هذه أحدث النتائج الحقيقية من البحث المباشر على الإنترنت:"
+                    else "🌐 Here are live web results fetched directly from the internet:"
+                )
+                appendLine()
+                liveResults.forEach { r ->
+                    val desc = if (r.snippet.isNotBlank()) " — ${r.snippet}" else ""
+                    appendLine("- [${r.title}](${r.url})$desc")
+                }
+            }.trim()
+            val finalSearch = appendBrowsingSources(fallbackSearchReply, userPrompt, liveResults, isArabic)
+            onDelta(finalSearch)
+            return Result.success(finalSearch)
+        }
+
+        // Seamless automatic fallback to our upgraded offline engine when offline, timed out, or out of quota
+        val err = primaryResult.exceptionOrNull()
+        val errMsg = err?.message.orEmpty().lowercase()
+        val isInvalidKeyError = "api key" in errMsg || "invalid" in errMsg || "401" in errMsg || "unauthorized" in errMsg || "مفتاح" in errMsg
+        val canUseOfflineFallback = !isInvalidKeyError && (
+            provider == AiProviderMode.LOCAL_FALLBACK ||
+                err is TimeoutCancellationException ||
+                "network" in errMsg ||
+                "unable to resolve host" in errMsg ||
+                "failed to connect" in errMsg ||
+                "الاتصال بالإنترنت" in errMsg ||
+                "quota" in errMsg ||
+                "429" in errMsg ||
+                "rate limit" in errMsg ||
+                "مهلة" in errMsg ||
+                "حد الاستخدام" in errMsg
+            )
+
+        if (canUseOfflineFallback && imageAttachments.isEmpty()) {
             if (browsingMode) {
                 val msg = if (isArabic) {
-                    "🌐 وضع **التصفح** يحتاج اتصالاً بالإنترنت ونموذجاً سحابياً. لا يعمل التصفح في وضع **الذكاء الاصطناعي المحلي الاحتياطي**.\nيمكنك التبديل من: **الإعدادات ← إعداد Gemini API**."
+                    "🌐 تعذر الوصول للإنترنت الآن، لذلك لا يمكن جلب نتائج **التصفح المباشر** حالياً. تحقق من اتصالك وأعد المحاولة."
                 } else {
-                    "🌐 **Browsing Mode** requires internet access and an online AI model. It is unavailable in **Local Fallback AI** mode.\nSwitch back in **Settings → Gemini API Setup**."
+                    "🌐 Couldn't reach the internet right now, so **Browsing Mode** isn't available at the moment. Check your connection and try again."
                 }
                 onDelta(msg)
                 return Result.success(msg)
@@ -297,54 +443,52 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                 profile = profile,
                 isArabic = isArabic
             )
-            onDelta(offlineReply)
-            return Result.success(offlineReply)
-        }
-
-        val memoryContext = if (memoryEnabled) {
-            buildMemoryContext(memories, recentConversations, recentCrossMessages)
-        } else null
-
-        val systemText = buildSystemInstructionText(
-            profile = profile,
-            modeLabel = if (browsingMode) "Web Browsing & Links Mode" else "Standard Assistant Mode",
-            memoryContext = memoryContext,
-            browsingMode = browsingMode
-        )
-
-        val result = if (provider == AiProviderMode.CUSTOM_API_KEY) {
-            callCustomKeyGenerate(
-                systemText = systemText,
-                history = history,
-                userPrompt = userPrompt,
-                attachments = attachments,
-                isArabic = isArabic,
-                onDelta = onDelta
-            )
-        } else {
-            callFirebaseAiChat(
-                systemText = systemText,
-                history = history,
-                userPrompt = userPrompt,
-                attachments = attachments,
-                isArabic = isArabic,
-                onDelta = onDelta
-            )
-        }
-
-        return if (browsingMode && result.isSuccess) {
-            val base = result.getOrThrow()
-            val encoded = try {
-                URLEncoder.encode(userPrompt.trim().take(120), "UTF-8")
-            } catch (_: Exception) {
-                ""
+            val finalOffline = if (provider == AiProviderMode.LOCAL_FALLBACK) {
+                offlineReply
+            } else {
+                val note = if (isArabic) {
+                    "\n\n---\n*(ردّ محلي تلقائي بسبب انقطاع الشبكة أو نفاد الرصيد المؤقت — سأعود للفهم السحابي الكامل تلقائياً فور عودة الاتصال)*"
+                } else {
+                    "\n\n---\n*(Auto offline reply — full online AI will resume automatically when connected)*"
+                }
+                offlineReply + note
             }
-            val finalReply = if (encoded.isNotBlank() && !base.contains("google.com/search")) {
-                val searchLabel = if (isArabic) "🔍 البحث مباشرة في Google" else "🔍 Search directly on Google"
-                "$base\n\n---\n[$searchLabel](https://www.google.com/search?q=$encoded)"
-            } else base
-            Result.success(finalReply)
-        } else result
+            onDelta(finalOffline)
+            return Result.success(finalOffline)
+        }
+
+        return primaryResult
+    }
+
+    private fun appendBrowsingSources(
+        base: String,
+        userPrompt: String,
+        liveResults: List<WebSearchResult>,
+        isArabic: Boolean
+    ): String {
+        val sb = StringBuilder(base.trimEnd())
+        val missingResults = liveResults.filter { r -> !base.contains(r.url, ignoreCase = true) }
+        val hasSourcesHeader = base.contains("المصادر") || base.contains("Sources", ignoreCase = true)
+        if (missingResults.isNotEmpty()) {
+            if (!hasSourcesHeader) {
+                sb.append("\n\n---\n### ")
+                sb.append(if (isArabic) "المصادر" else "Sources")
+            }
+            sb.append("\n")
+            missingResults.forEach { r ->
+                sb.appendLine("- [${r.title}](${r.url})")
+            }
+        }
+        val encoded = try {
+            URLEncoder.encode(userPrompt.trim().take(120), "UTF-8")
+        } catch (_: Exception) {
+            ""
+        }
+        if (encoded.isNotBlank() && !sb.contains("google.com/search")) {
+            val searchLabel = if (isArabic) "🔍 البحث مباشرة في Google" else "🔍 Search directly on Google"
+            sb.append("\n\n[$searchLabel](https://www.google.com/search?q=$encoded)")
+        }
+        return sb.toString().trim()
     }
 
     private fun buildMemoryContext(
@@ -404,12 +548,12 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
         onDelta: (String) -> Unit
     ): Result<String> {
         return try {
-            val primary = createTextModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemText)
-            val fallback = createTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemText)
+            val primary = createTextModel(PRIMARY_MODEL, ThinkingLevel.MEDIUM, systemText)
+            val fallback = createTextModel(FALLBACK_MODEL, ThinkingLevel.LOW, systemText)
 
             val sdkHistory = history
                 .filter { it.messageRole == MessageRole.USER || it.messageRole == MessageRole.MODEL }
-                .takeLast(20)
+                .takeLast(40)
                 .map { msg ->
                     val role = if (msg.messageRole == MessageRole.USER) "user" else "model"
                     content(role) { text(msg.text) }
@@ -461,30 +605,10 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
             }
         }
 
-        val video = attachments.firstOrNull { it.isVideo }
-        if (video != null) {
-            if (video.bytes != null && video.bytes.size <= 16 * 1024 * 1024) {
-                inlineData(video.bytes, video.mimeType)
-                text(
-                    if (isArabic) "ملاحظة: أُرفق ملف الفيديو (${video.displayName}). حلل المحتوى المرئي والصوت إذا كان النموذج يدعم ذلك."
-                    else "Note: Video file (${video.displayName}) attached. Analyze visual scenes and audio track if supported."
-                )
-            } else if (video.extractedFrames.isNotEmpty()) {
-                for (frame in video.extractedFrames) {
-                    image(frame)
-                }
-                text(
-                    if (isArabic) "ملاحظة: حجم الفيديو (${video.displayName}) يتجاوز الحد المضمّن للرفع المباشر، لذا تم استخراج ${video.extractedFrames.size} إطارات رئيسية لتحليلها. وضّح بوضوح أن الصوت داخل الفيديو لم يُرسل."
-                    else "Note: Video (${video.displayName}) exceeds inline upload limit, so ${video.extractedFrames.size} keyframes were extracted for visual analysis. Clearly state that the audio track could not be analyzed directly."
-                )
-            }
-        }
-
         val effectivePrompt = userPrompt.ifBlank {
             when {
-                images.size > 1 -> if (isArabic) "حلل هذه الصور وقارن بينها بالتفصيل." else "Analyze and compare these images in detail."
-                images.size == 1 -> if (isArabic) "حلل هذه الصورة واشرح محتواها." else "Analyze this image and explain its contents."
-                video != null -> if (isArabic) "حلل هذا الفيديو واستخرج أهم اللحظات." else "Analyze this video and summarize key moments."
+                images.size > 1 -> if (isArabic) "حلل هذه الصور بالتفصيل، واقرأ أي نصوص أو معادلات بداخلها، وقارن بينها بوضوح." else "Analyze and compare these images in detail, reading any visible text, equations, or UI elements."
+                images.size == 1 -> if (isArabic) "حلل هذه الصورة بالتفصيل، وتعرّف على كل ما فيها واقرأ أي نصوص عربية أو إنجليزية أو مسائل بداخلها." else "Analyze this image in detail, identifying everything inside it and reading any Arabic/English text or equations."
                 else -> ""
             }
         }
@@ -498,18 +622,26 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
         isArabic: Boolean
     ): Result<Bitmap> {
         val mode = secureKeyStore.getProviderMode()
-        if (mode == AiProviderMode.LOCAL_FALLBACK) {
-            return Result.failure(
-                IllegalStateException(
-                    if (isArabic) "إنشاء الصور غير متاح في وضع الذكاء الاصطناعي المحلي الاحتياطي. بدّل الوضع من الإعدادات ← إعداد Gemini API."
-                    else "Image generation is unavailable in Local Fallback AI mode. Switch modes in Settings → Gemini API Setup."
-                )
-            )
-        }
-        return if (mode == AiProviderMode.CUSTOM_API_KEY) {
-            callCustomKeyImageGen(prompt, isArabic)
-        } else {
-            try {
+        return when (mode) {
+            AiProviderMode.OPENAI_API_KEY -> {
+                val key = secureKeyStore.decryptProviderKey(AiProviderMode.OPENAI_API_KEY)
+                if (key.isNullOrBlank()) {
+                    Result.failure(
+                        IllegalStateException(
+                            if (isArabic) "لا يوجد مفتاح OpenAI محفوظ محلياً."
+                            else "No saved OpenAI API key found."
+                        )
+                    )
+                } else {
+                    MultiProviderApiClient.callOpenAiImageGen(httpClient, key, prompt, isArabic)
+                }
+            }
+            AiProviderMode.CUSTOM_API_KEY -> callCustomKeyImageGen(prompt, isArabic)
+            // Firebase AI Logic, Claude (uses Gemini image model since Anthropic has no native image gen),
+            // and Smart Hybrid (LOCAL_FALLBACK) all generate real downloadable images when online.
+            AiProviderMode.FIREBASE_AI_LOGIC,
+            AiProviderMode.CLAUDE_API_KEY,
+            AiProviderMode.LOCAL_FALLBACK -> try {
                 val config = generationConfig {
                     responseModalities = listOf(ResponseModality.IMAGE)
                 }
@@ -533,8 +665,8 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
             } catch (e: TimeoutCancellationException) {
                 Result.failure(
                     Exception(
-                        if (isArabic) "انتهت مهلة إنشاء الصورة (60 ثانية)."
-                        else "Image generation timed out after 60 seconds.",
+                        if (isArabic) "انتهت مهلة إنشاء الصورة (60 ثانية). تحقق من الإنترنت وأعد المحاولة."
+                        else "Image generation timed out after 60 seconds. Check your internet and retry.",
                         e
                     )
                 )
@@ -728,25 +860,50 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
 
     suspend fun testConnection(isArabic: Boolean): ConnectionTestResult {
         val mode = secureKeyStore.getProviderMode()
-        return if (mode == AiProviderMode.LOCAL_FALLBACK) {
-            ConnectionTestResult(
+        return when (mode) {
+            AiProviderMode.LOCAL_FALLBACK -> ConnectionTestResult(
                 true,
-                if (isArabic) "الذكاء الاصطناعي المحلي الاحتياطي جاهز ويعمل بدون إنترنت."
-                else "Local Fallback AI is ready and works offline.",
-                "local-offline"
+                if (isArabic) "الوضع الذكي الهجين جاهز: يفهم الصور ويولد الصور ويتصفح عبر الإنترنت تلقائياً، ويتحول للمحلي عند انقطاع الشبكة."
+                else "Smart Hybrid AI ready: supports vision, image generation, and live browsing online, with automatic offline fallback.",
+                "hybrid-smart"
             )
-        } else if (mode == AiProviderMode.CUSTOM_API_KEY) {
-            val apiKey = secureKeyStore.decryptApiKey()
-            if (apiKey.isNullOrBlank()) {
-                return ConnectionTestResult(
-                    false,
-                    if (isArabic) "لا يوجد مفتاح API محفوظ محلياً." else "No API key saved locally.",
-                    "custom"
-                )
+            AiProviderMode.OPENAI_API_KEY -> {
+                val apiKey = secureKeyStore.decryptProviderKey(AiProviderMode.OPENAI_API_KEY)
+                if (apiKey.isNullOrBlank()) {
+                    ConnectionTestResult(
+                        false,
+                        if (isArabic) "لا يوجد مفتاح OpenAI محفوظ محلياً." else "No OpenAI API key saved locally.",
+                        "openai"
+                    )
+                } else {
+                    MultiProviderApiClient.testOpenAiKey(httpClient, apiKey, isArabic)
+                }
             }
-            testCustomApiKey(apiKey, isArabic)
-        } else {
-            try {
+            AiProviderMode.CLAUDE_API_KEY -> {
+                val apiKey = secureKeyStore.decryptProviderKey(AiProviderMode.CLAUDE_API_KEY)
+                if (apiKey.isNullOrBlank()) {
+                    ConnectionTestResult(
+                        false,
+                        if (isArabic) "لا يوجد مفتاح Claude محفوظ محلياً." else "No Claude API key saved locally.",
+                        "claude"
+                    )
+                } else {
+                    MultiProviderApiClient.testClaudeKey(httpClient, apiKey, isArabic)
+                }
+            }
+            AiProviderMode.CUSTOM_API_KEY -> {
+                val apiKey = secureKeyStore.decryptApiKey()
+                if (apiKey.isNullOrBlank()) {
+                    ConnectionTestResult(
+                        false,
+                        if (isArabic) "لا يوجد مفتاح Gemini API محفوظ محلياً." else "No Gemini API key saved locally.",
+                        "custom"
+                    )
+                } else {
+                    testCustomApiKey(apiKey, isArabic)
+                }
+            }
+            AiProviderMode.FIREBASE_AI_LOGIC -> try {
                 val model = createTextModel(
                     FALLBACK_MODEL,
                     ThinkingLevel.MINIMAL,
@@ -830,7 +987,7 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
         try {
             val contents = JSONArray()
             history.filter { it.messageRole == MessageRole.USER || it.messageRole == MessageRole.MODEL }
-                .takeLast(16)
+                .takeLast(40)
                 .forEach { msg ->
                     contents.put(
                         JSONObject()
@@ -851,18 +1008,15 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                     )
                 )
             }
-            val video = attachments.firstOrNull { it.isVideo }
-            if (video?.bytes != null) {
-                parts.put(
-                    JSONObject().put(
-                        "inlineData",
-                        JSONObject()
-                            .put("mimeType", video.mimeType)
-                            .put("data", Base64.encodeToString(video.bytes, Base64.NO_WRAP))
-                    )
+            parts.put(
+                JSONObject().put(
+                    "text",
+                    userPrompt.ifBlank {
+                        if (isArabic) "حلل هذه الصورة بالتفصيل، واقرأ أي نصوص أو معادلات بداخلها."
+                        else "Analyze this image in detail and read any text or equations inside it."
+                    }
                 )
-            }
-            parts.put(JSONObject().put("text", userPrompt.ifBlank { "Analyze the attached media." }))
+            )
             contents.put(JSONObject().put("role", "user").put("parts", parts))
 
             val payload = JSONObject()

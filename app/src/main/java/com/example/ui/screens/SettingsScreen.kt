@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -116,6 +117,10 @@ fun SettingsScreen(
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
     val hasCustomKey by viewModel.hasCustomKey.collectAsStateWithLifecycle()
     val maskedKey by viewModel.maskedApiKey.collectAsStateWithLifecycle()
+    val hasOpenAiKey by viewModel.hasOpenAiKey.collectAsStateWithLifecycle()
+    val maskedOpenAiKey by viewModel.maskedOpenAiKey.collectAsStateWithLifecycle()
+    val hasClaudeKey by viewModel.hasClaudeKey.collectAsStateWithLifecycle()
+    val maskedClaudeKey by viewModel.maskedClaudeKey.collectAsStateWithLifecycle()
     val providerMode by viewModel.providerMode.collectAsStateWithLifecycle()
     val connResult by viewModel.connectionTestState.collectAsStateWithLifecycle()
     val isTesting by viewModel.isTestingConnection.collectAsStateWithLifecycle()
@@ -341,6 +346,12 @@ fun SettingsScreen(
                 AiProviderMode.CUSTOM_API_KEY -> if (hasCustomKey) {
                     "${strings.apiStatusCustom} (${maskedKey.orEmpty()})"
                 } else strings.apiStatusDefault
+                AiProviderMode.OPENAI_API_KEY -> if (hasOpenAiKey) {
+                    "${strings.apiStatusOpenAi} (${maskedOpenAiKey.orEmpty()})"
+                } else strings.apiStatusDefault
+                AiProviderMode.CLAUDE_API_KEY -> if (hasClaudeKey) {
+                    "${strings.apiStatusClaude} (${maskedClaudeKey.orEmpty()})"
+                } else strings.apiStatusDefault
                 AiProviderMode.FIREBASE_AI_LOGIC -> strings.apiStatusDefault
             }
             SettingsCard(
@@ -498,19 +509,51 @@ fun SettingsScreen(
         )
     }
 
-    // ---- Dialog: Gemini API Setup (Android Keystore) ----
+    // ---- Dialog: Multi-Provider AI API Setup (Android Keystore) ----
     if (showApiDialog) {
+        var selectedKeySlot by remember {
+            mutableStateOf(
+                when (providerMode) {
+                    AiProviderMode.OPENAI_API_KEY -> AiProviderMode.OPENAI_API_KEY
+                    AiProviderMode.CLAUDE_API_KEY -> AiProviderMode.CLAUDE_API_KEY
+                    else -> AiProviderMode.CUSTOM_API_KEY
+                }
+            )
+        }
         var newKeyInput by remember { mutableStateOf("") }
         var showTypedKey by remember { mutableStateOf(false) }
+
+        val slotHasKey = when (selectedKeySlot) {
+            AiProviderMode.OPENAI_API_KEY -> hasOpenAiKey
+            AiProviderMode.CLAUDE_API_KEY -> hasClaudeKey
+            else -> hasCustomKey
+        }
+        val slotMaskedKey = when (selectedKeySlot) {
+            AiProviderMode.OPENAI_API_KEY -> maskedOpenAiKey
+            AiProviderMode.CLAUDE_API_KEY -> maskedClaudeKey
+            else -> maskedKey
+        }
+        val slotHint = when (selectedKeySlot) {
+            AiProviderMode.OPENAI_API_KEY -> strings.apiKeyHintOpenAi
+            AiProviderMode.CLAUDE_API_KEY -> strings.apiKeyHintClaude
+            else -> strings.apiKeyHint
+        }
+
         AlertDialog(
             onDismissRequest = { showApiDialog = false },
             title = { Text(strings.sGeminiApi) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { viewModel.setProviderMode(AiProviderMode.FIREBASE_AI_LOGIC) },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -523,14 +566,21 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = hasCustomKey) { viewModel.setProviderMode(AiProviderMode.CUSTOM_API_KEY) },
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                selectedKeySlot = AiProviderMode.CUSTOM_API_KEY
+                                if (hasCustomKey) viewModel.setProviderMode(AiProviderMode.CUSTOM_API_KEY)
+                            }
+                            .testTag("api_mode_gemini_key"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RadioButton(
                             selected = providerMode == AiProviderMode.CUSTOM_API_KEY,
                             enabled = hasCustomKey,
-                            onClick = { viewModel.setProviderMode(AiProviderMode.CUSTOM_API_KEY) }
+                            onClick = {
+                                selectedKeySlot = AiProviderMode.CUSTOM_API_KEY
+                                viewModel.setProviderMode(AiProviderMode.CUSTOM_API_KEY)
+                            }
                         )
                         Text(
                             strings.apiModeCustom,
@@ -541,7 +591,57 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                selectedKeySlot = AiProviderMode.OPENAI_API_KEY
+                                if (hasOpenAiKey) viewModel.setProviderMode(AiProviderMode.OPENAI_API_KEY)
+                            }
+                            .testTag("api_mode_openai_key"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = providerMode == AiProviderMode.OPENAI_API_KEY,
+                            enabled = hasOpenAiKey,
+                            onClick = {
+                                selectedKeySlot = AiProviderMode.OPENAI_API_KEY
+                                viewModel.setProviderMode(AiProviderMode.OPENAI_API_KEY)
+                            }
+                        )
+                        Text(
+                            strings.apiModeOpenAi,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasOpenAiKey) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                selectedKeySlot = AiProviderMode.CLAUDE_API_KEY
+                                if (hasClaudeKey) viewModel.setProviderMode(AiProviderMode.CLAUDE_API_KEY)
+                            }
+                            .testTag("api_mode_claude_key"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = providerMode == AiProviderMode.CLAUDE_API_KEY,
+                            enabled = hasClaudeKey,
+                            onClick = {
+                                selectedKeySlot = AiProviderMode.CLAUDE_API_KEY
+                                viewModel.setProviderMode(AiProviderMode.CLAUDE_API_KEY)
+                            }
+                        )
+                        Text(
+                            strings.apiModeClaude,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasClaudeKey) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { viewModel.setProviderMode(AiProviderMode.LOCAL_FALLBACK) }
                             .testTag("api_mode_local_fallback"),
                         verticalAlignment = Alignment.CenterVertically
@@ -570,14 +670,47 @@ fun SettingsScreen(
                         }
                     }
 
-                    if (hasCustomKey && !maskedKey.isNullOrBlank()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                    // Provider selector chips for managing saved keys
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedKeySlot == AiProviderMode.CUSTOM_API_KEY,
+                            onClick = {
+                                selectedKeySlot = AiProviderMode.CUSTOM_API_KEY
+                                newKeyInput = ""
+                            },
+                            label = { Text(if (hasCustomKey) "Gemini ✓" else "Gemini") }
+                        )
+                        FilterChip(
+                            selected = selectedKeySlot == AiProviderMode.OPENAI_API_KEY,
+                            onClick = {
+                                selectedKeySlot = AiProviderMode.OPENAI_API_KEY
+                                newKeyInput = ""
+                            },
+                            label = { Text(if (hasOpenAiKey) "ChatGPT ✓" else "ChatGPT") }
+                        )
+                        FilterChip(
+                            selected = selectedKeySlot == AiProviderMode.CLAUDE_API_KEY,
+                            onClick = {
+                                selectedKeySlot = AiProviderMode.CLAUDE_API_KEY
+                                newKeyInput = ""
+                            },
+                            label = { Text(if (hasClaudeKey) "Claude ✓" else "Claude") }
+                        )
+                    }
+
+                    if (slotHasKey && !slotMaskedKey.isNullOrBlank()) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = maskedKey.orEmpty(),
+                                text = slotMaskedKey,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(10.dp)
                             )
@@ -587,7 +720,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = newKeyInput,
                         onValueChange = { newKeyInput = it },
-                        label = { Text(strings.apiKeyHint) },
+                        label = { Text(slotHint) },
                         singleLine = true,
                         visualTransformation = if (showTypedKey) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
@@ -598,25 +731,26 @@ fun SettingsScreen(
                                 )
                             }
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("api_key_input")
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
                                 if (newKeyInput.isNotBlank()) {
-                                    viewModel.saveCustomApiKey(newKeyInput, strings.isArabic)
+                                    viewModel.saveProviderApiKey(selectedKeySlot, newKeyInput, strings.isArabic)
                                     newKeyInput = ""
                                 }
                             },
                             enabled = newKeyInput.isNotBlank(),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).testTag("save_api_key_button")
                         ) {
-                            Text(if (hasCustomKey) strings.replaceApiKey else strings.saveApiKey)
+                            Text(if (slotHasKey) strings.replaceApiKey else strings.saveApiKey)
                         }
-                        if (hasCustomKey) {
+                        if (slotHasKey) {
                             OutlinedButton(
-                                onClick = { viewModel.deleteCustomApiKey(strings.isArabic) }
+                                onClick = { viewModel.deleteProviderApiKey(selectedKeySlot, strings.isArabic) },
+                                modifier = Modifier.testTag("delete_api_key_button")
                             ) {
                                 Text(strings.delete, color = MaterialTheme.colorScheme.error)
                             }
@@ -626,7 +760,7 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = { viewModel.testAiConnection(strings.isArabic) },
                         enabled = !isTesting,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("test_api_connection_button")
                     ) {
                         if (isTesting) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)

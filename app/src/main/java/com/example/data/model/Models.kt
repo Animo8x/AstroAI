@@ -265,6 +265,8 @@ data class GeneratedImageItem(
 enum class AiProviderMode {
     FIREBASE_AI_LOGIC,
     CUSTOM_API_KEY,
+    OPENAI_API_KEY,
+    CLAUDE_API_KEY,
     LOCAL_FALLBACK
 }
 
