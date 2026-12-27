@@ -46,19 +46,42 @@ import android.net.Uri
 import com.example.data.model.FileLanguage
 import com.example.ui.theme.AstroMonoFamily
 
-data class ExtractedLink(val label: String, val url: String)
+data class ExtractedLink(
+    val label: String,
+    val url: String,
+    val domain: String = extractDomain(url)
+)
+
+fun extractDomain(rawUrl: String): String {
+    return runCatching {
+        Uri.parse(rawUrl.trim()).host?.removePrefix("www.")?.lowercase().orEmpty()
+    }.getOrDefault("").ifBlank { rawUrl.take(30) }
+}
 
 fun extractMarkdownLinks(markdown: String): List<ExtractedLink> {
     val links = mutableListOf<ExtractedLink>()
     val mdLinkRegex = Regex("\\[([^\\]]+)]\\((https?://[^\\s)]+)\\)")
+    val consumedRanges = mutableListOf<IntRange>()
     mdLinkRegex.findAll(markdown).forEach { m ->
         val label = m.groupValues[1].trim()
-        val url = m.groupValues[2].trim()
+        val url = m.groupValues[2].trim().trimEnd('.', ',', '،', ';', ':')
         if (label.isNotBlank() && isSafeHttpUrl(url)) {
-            links.add(ExtractedLink(label, url))
+            links.add(ExtractedLink(label, url, extractDomain(url)))
+            consumedRanges.add(m.range)
         }
     }
-    return links.distinctBy { it.url }
+    // Also capture standalone bare URLs that weren't inside Markdown [label](url)
+    val bareUrlRegex = Regex("https?://[^\\s)\\]>\"']+")
+    bareUrlRegex.findAll(markdown).forEach { m ->
+        if (consumedRanges.none { m.range.first >= it.first && m.range.first <= it.last }) {
+            val url = m.value.trim().trimEnd('.', ',', '،', ';', ':')
+            if (isSafeHttpUrl(url)) {
+                val dom = extractDomain(url)
+                links.add(ExtractedLink(label = dom.ifBlank { url }, url = url, domain = dom))
+            }
+        }
+    }
+    return links.distinctBy { it.url.trimEnd('/').lowercase() }
 }
 
 fun isSafeHttpUrl(raw: String): Boolean {
@@ -158,11 +181,11 @@ fun MarkdownText(
                                 .fillMaxWidth()
                                 .border(
                                     1.dp,
-                                    MaterialTheme.colorScheme.outline,
-                                    RoundedCornerShape(10.dp)
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                                    RoundedCornerShape(18.dp)
                                 ),
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            shape = RoundedCornerShape(10.dp)
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.9f),
+                            shape = RoundedCornerShape(18.dp)
                         ) {
                             Column {
                                 Row(

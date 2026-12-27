@@ -85,7 +85,12 @@ import com.example.data.model.MessageRole
 import com.example.data.model.StageStatus
 import com.example.data.model.StudioProject
 import com.example.data.model.StudioStage
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.Color
+import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.MarkdownText
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.pressBounce
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.AstroViewModel
 
@@ -127,18 +132,22 @@ fun StudioScreen(
     Column(modifier = modifier.fillMaxSize()) {
         TabRow(
             selectedTabIndex = selectedTab,
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.primary
         ) {
             Tab(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
+                selectedContentColor = MaterialTheme.colorScheme.primary,
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 text = { Text(strings.builderTab) },
                 modifier = Modifier.testTag("studio_builder_tab")
             )
             Tab(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
+                selectedContentColor = MaterialTheme.colorScheme.primary,
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 text = { Text("${strings.projectsTab} (${projects.size})") },
                 modifier = Modifier.testTag("studio_projects_tab")
             )
@@ -240,7 +249,11 @@ fun StudioScreen(
                                     .clip(RoundedCornerShape(16.dp))
                                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                             )
-                            Text(strings.studioEmptyTitle, style = MaterialTheme.typography.headlineMedium)
+                            Text(
+                                strings.studioEmptyTitle,
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
                             Text(
                                 strings.studioEmptySubtitle,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -248,19 +261,16 @@ fun StudioScreen(
                             )
                             Spacer(Modifier.height(6.dp))
                             strings.studioSuggestions.forEach { suggestion ->
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { promptText = suggestion },
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    shape = RoundedCornerShape(12.dp)
+                                LiquidGlassCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(22.dp),
+                                    onClick = { promptText = suggestion }
                                 ) {
                                     Text(
                                         text = suggestion,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.padding(14.dp)
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(16.dp)
                                     )
                                 }
                             }
@@ -271,23 +281,26 @@ fun StudioScreen(
                 items(studioMessages, key = { it.id }) { msg ->
                     val isUser = msg.messageRole == MessageRole.USER
                     val isErr = msg.messageRole == MessageRole.ERROR
-                    Surface(
+                    val msgShape = RoundedCornerShape(24.dp)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(
-                                1.dp,
-                                if (isErr) MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
-                                else MaterialTheme.colorScheme.outlineVariant,
-                                RoundedCornerShape(14.dp)
-                            ),
-                        color = when {
-                            isUser -> MaterialTheme.colorScheme.primary
-                            isErr -> MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
-                            else -> MaterialTheme.colorScheme.surfaceContainer
-                        },
-                        shape = RoundedCornerShape(14.dp)
+                            .then(
+                                when {
+                                    isUser -> Modifier.liquidGlass(
+                                        shape = msgShape,
+                                        elevated = true,
+                                        tintOverride = MaterialTheme.colorScheme.primary
+                                    )
+                                    isErr -> Modifier
+                                        .clip(msgShape)
+                                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f), msgShape)
+                                        .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f), msgShape)
+                                    else -> Modifier.liquidGlass(shape = msgShape, elevated = false)
+                                }
+                            )
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                        Column(modifier = Modifier.padding(16.dp)) {
                             if (isUser) {
                                 Text(msg.text, color = MaterialTheme.colorScheme.onPrimary)
                             } else {
@@ -346,18 +359,18 @@ fun StudioScreen(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .liquidGlass(shape = RoundedCornerShape(26.dp), elevated = true)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (isLocalFallback) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -390,12 +403,13 @@ fun StudioScreen(
                     },
                     minLines = 2,
                     maxLines = 4,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("studio_prompt_input")
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val genInteraction = remember { MutableInteractionSource() }
                     Button(
                         onClick = {
                             val req = promptText
@@ -403,10 +417,12 @@ fun StudioScreen(
                             viewModel.submitStudioPrompt(req, strings.isArabic)
                         },
                         enabled = promptText.isNotBlank() && !isGenerating && !isLocalFallback,
-                        shape = RoundedCornerShape(12.dp),
+                        interactionSource = genInteraction,
+                        shape = CircleShape,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(50.dp)
+                            .pressBounce(genInteraction, 0.95f)
                             .testTag("studio_generate_button")
                     ) {
                         Text(
@@ -415,10 +431,14 @@ fun StudioScreen(
                         )
                     }
                     if (isGenerating) {
+                        val stopInteraction = remember { MutableInteractionSource() }
                         OutlinedButton(
                             onClick = { viewModel.stopStudioGeneration() },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(48.dp)
+                            interactionSource = stopInteraction,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .height(50.dp)
+                                .pressBounce(stopInteraction, 0.94f)
                         ) {
                             Icon(Icons.Outlined.Stop, contentDescription = strings.stop, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
@@ -581,7 +601,11 @@ fun StudioScreen(
 
     // Version History Sheet
     versionsTarget?.let { target ->
-        ModalBottomSheet(onDismissRequest = { versionsTarget = null }) {
+        ModalBottomSheet(
+            onDismissRequest = { versionsTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -632,7 +656,11 @@ fun StudioScreen(
     }
 
     if (showHistorySheet) {
-        ModalBottomSheet(onDismissRequest = { showHistorySheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
             ConversationHistorySheet(
                 title = strings.historyTitle,
                 conversations = studioConversations,
@@ -662,12 +690,10 @@ private fun StudioStagesCard(
     labels: List<String>,
     validationNotes: List<String>
 ) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp)),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(14.dp)
+    LiquidGlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        elevated = true
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -744,13 +770,12 @@ private fun ProjectCard(
     val strings = LocalAppStrings.current
     var menuExpanded by remember { mutableStateOf(false) }
 
-    Surface(
+    LiquidGlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
             .testTag("project_card_${project.id}"),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(16.dp)
+        shape = RoundedCornerShape(24.dp),
+        elevated = true
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -765,6 +790,7 @@ private fun ProjectCard(
                     Text(
                         text = project.name,
                         style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

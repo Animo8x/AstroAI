@@ -23,8 +23,8 @@ val TitaniumLight = Color(0xFFF0F1F4)
 val TitaniumSurface = Color(0xFFF9FAFC)
 val TitaniumBorder = Color(0xFFD5D8DF)
 
-val TextMutedDark = Color(0xFF9A9AA6)
-val TextMutedLight = Color(0xFF5D5D6A)
+val TextMutedDark = Color(0xFFB4B4C0)
+val TextMutedLight = Color(0xFF4B4B57)
 
 // Accent Options (user-selectable in Appearance Settings while keeping clean B/W identity)
 val AccentSilver = Color(0xFFA1A1AA)

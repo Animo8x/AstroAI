@@ -5,9 +5,14 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,8 +32,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -72,6 +79,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -96,6 +105,11 @@ import com.example.data.model.ConversationMode
 import com.example.data.model.StudioProject
 import com.example.data.model.ThemeMode
 import com.example.ui.components.AstroBrandMark
+import com.example.ui.components.LiquidGlassBackdrop
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidGlassIconButton
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.pressBounce
 import com.example.ui.i18n.ArabicStrings
 import com.example.ui.i18n.EnglishStrings
 import com.example.ui.i18n.LocalAppStrings
@@ -366,124 +380,104 @@ private fun AstroAppShell(
                 StudioOverlay.None -> {
                     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-                    ModalNavigationDrawer(
-                        drawerState = drawerState,
-                        gesturesEnabled = !isImeVisible,
-                        drawerContent = {
-                            HistoryDrawerContent(
-                                chatConversations = chatConversations,
-                                studioConversations = studioConversations,
-                                projects = projects,
-                                activeChatId = activeChatConvId,
-                                activeStudioId = activeStudioConvId,
-                                onNewChat = {
-                                    viewModel.startNewChat()
-                                    selectedNavTab = 0
-                                    coroutineScope.launch {
-                                        pagerState.animateScrollToPage(0)
-                                        drawerState.close()
-                                    }
-                                },
-                                onSelectChat = { conv ->
-                                    viewModel.selectChatConversation(conv.id)
-                                    selectedNavTab = 0
-                                    coroutineScope.launch {
-                                        pagerState.animateScrollToPage(0)
-                                        drawerState.close()
-                                    }
-                                },
-                                onDeleteChat = { conv ->
-                                    viewModel.deleteConversation(conv.id, ConversationMode.CHAT)
-                                },
-                                onNewStudio = {
-                                    viewModel.startNewStudioProject()
-                                    selectedNavTab = 0
-                                    coroutineScope.launch {
-                                        pagerState.animateScrollToPage(1)
-                                        drawerState.close()
-                                    }
-                                },
-                                onSelectStudio = { conv ->
-                                    val linked = projects.firstOrNull {
-                                        it.id == conv.projectId || it.conversationId == conv.id
-                                    }
-                                    viewModel.selectStudioConversation(conv.id, linked?.id)
-                                    selectedNavTab = 0
-                                    coroutineScope.launch {
-                                        pagerState.animateScrollToPage(1)
-                                        drawerState.close()
-                                    }
-                                },
-                                onDeleteStudio = { conv ->
-                                    viewModel.deleteConversation(conv.id, ConversationMode.STUDIO)
-                                }
-                            )
-                        }
-                    ) {
-                        Scaffold(
-                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                            snackbarHost = {
-                                SnackbarHost(
-                                    hostState = snackbarHostState,
-                                    modifier = Modifier.imePadding()
-                                )
-                            },
-                            topBar = {
-                                if (selectedNavTab == 0) {
-                                    TopModeSwitcherHeader(
-                                        currentPage = pagerState.currentPage,
-                                        chatLabel = strings.modeChat,
-                                        studioLabel = strings.modeStudio,
-                                        onOpenHistoryDrawer = {
-                                            coroutineScope.launch { drawerState.open() }
-                                        },
-                                        onSelectPage = { page ->
-                                            coroutineScope.launch { pagerState.animateScrollToPage(page) }
+                    LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
+                        ModalNavigationDrawer(
+                            drawerState = drawerState,
+                            gesturesEnabled = !isImeVisible,
+                            drawerContent = {
+                                HistoryDrawerContent(
+                                    chatConversations = chatConversations,
+                                    studioConversations = studioConversations,
+                                    projects = projects,
+                                    activeChatId = activeChatConvId,
+                                    activeStudioId = activeStudioConvId,
+                                    onNewChat = {
+                                        viewModel.startNewChat()
+                                        selectedNavTab = 0
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(0)
+                                            drawerState.close()
                                         }
-                                    )
-                                } else {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier.fillMaxWidth().statusBarsPadding()
-                                    ) {
-                                        Spacer(Modifier.height(8.dp))
+                                    },
+                                    onSelectChat = { conv ->
+                                        viewModel.selectChatConversation(conv.id)
+                                        selectedNavTab = 0
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(0)
+                                            drawerState.close()
+                                        }
+                                    },
+                                    onDeleteChat = { conv ->
+                                        viewModel.deleteConversation(conv.id, ConversationMode.CHAT)
+                                    },
+                                    onNewStudio = {
+                                        viewModel.startNewStudioProject()
+                                        selectedNavTab = 0
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(1)
+                                            drawerState.close()
+                                        }
+                                    },
+                                    onSelectStudio = { conv ->
+                                        val linked = projects.firstOrNull {
+                                            it.id == conv.projectId || it.conversationId == conv.id
+                                        }
+                                        viewModel.selectStudioConversation(conv.id, linked?.id)
+                                        selectedNavTab = 0
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(1)
+                                            drawerState.close()
+                                        }
+                                    },
+                                    onDeleteStudio = { conv ->
+                                        viewModel.deleteConversation(conv.id, ConversationMode.STUDIO)
                                     }
-                                }
-                            },
-                            bottomBar = {
-                                if (!isImeVisible) {
-                                    NavigationBar(
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        NavigationBarItem(
-                                            selected = selectedNavTab == 0,
-                                            onClick = { selectedNavTab = 0 },
-                                            icon = {
-                                                Icon(
-                                                    imageVector = if (selectedNavTab == 0) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
-                                                    contentDescription = strings.appName
-                                                )
-                                            },
-                                            label = { Text(if (pagerState.currentPage == 0) strings.modeChat else "Studio") },
-                                            modifier = Modifier.testTag("nav_workspace")
-                                        )
-                                        NavigationBarItem(
-                                            selected = selectedNavTab == 1,
-                                            onClick = { selectedNavTab = 1 },
-                                            icon = {
-                                                Icon(
-                                                    imageVector = if (selectedNavTab == 1) Icons.Filled.Settings else Icons.Outlined.Settings,
-                                                    contentDescription = strings.tabSettings
-                                                )
-                                            },
-                                            label = { Text(strings.tabSettings) },
-                                            modifier = Modifier.testTag("nav_settings")
-                                        )
-                                    }
-                                }
+                                )
                             }
-                        ) { innerPadding ->
+                        ) {
+                            Scaffold(
+                                containerColor = Color.Transparent,
+                                contentColor = MaterialTheme.colorScheme.onBackground,
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                                snackbarHost = {
+                                    SnackbarHost(
+                                        hostState = snackbarHostState,
+                                        modifier = Modifier.imePadding()
+                                    )
+                                },
+                                topBar = {
+                                    if (selectedNavTab == 0) {
+                                        TopModeSwitcherHeader(
+                                            currentPage = pagerState.currentPage,
+                                            chatLabel = strings.modeChat,
+                                            studioLabel = strings.modeStudio,
+                                            onOpenHistoryDrawer = {
+                                                coroutineScope.launch { drawerState.open() }
+                                            },
+                                            onSelectPage = { page ->
+                                                coroutineScope.launch { pagerState.animateScrollToPage(page) }
+                                            }
+                                        )
+                                    } else {
+                                        Spacer(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .statusBarsPadding()
+                                                .height(8.dp)
+                                        )
+                                    }
+                                },
+                                bottomBar = {
+                                    if (!isImeVisible) {
+                                        FloatingGlassNavBar(
+                                            selectedTab = selectedNavTab,
+                                            workspaceLabel = if (pagerState.currentPage == 0) strings.modeChat else "Studio",
+                                            settingsLabel = strings.tabSettings,
+                                            onSelectTab = { selectedNavTab = it }
+                                        )
+                                    }
+                                }
+                            ) { innerPadding ->
                             val contentModifier = Modifier
                                 .fillMaxSize()
                                 .padding(innerPadding)
@@ -528,6 +522,7 @@ private fun AstroAppShell(
                             }
                         }
                     }
+                    }
                 }
             }
         }
@@ -550,7 +545,12 @@ private fun HistoryDrawerContent(
 ) {
     val strings = LocalAppStrings.current
     ModalDrawerSheet(
-        modifier = Modifier.widthIn(max = 320.dp)
+        modifier = Modifier
+            .widthIn(max = 324.dp)
+            .padding(vertical = 8.dp),
+        drawerShape = RoundedCornerShape(30.dp),
+        drawerContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        drawerContentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
@@ -573,14 +573,19 @@ private fun HistoryDrawerContent(
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontFamily = AstroDisplayFamily,
                             fontWeight = FontWeight.Bold
-                        )
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 IconButton(
                     onClick = onNewChat,
                     modifier = Modifier.testTag("drawer_new_chat_button")
                 ) {
-                    Icon(Icons.Outlined.Add, contentDescription = strings.newChat)
+                    Icon(
+                        Icons.Outlined.Add,
+                        contentDescription = strings.newChat,
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
 
@@ -720,23 +725,22 @@ private fun DrawerHistoryRow(
     onDelete: () -> Unit,
     deleteLabel: String
 ) {
-    Surface(
+    val shape = RoundedCornerShape(20.dp)
+    LiquidGlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .border(
-                1.dp,
-                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                RoundedCornerShape(10.dp)
-            )
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onSelect),
-        color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(10.dp)
+            .then(
+                if (selected) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), shape)
+                else Modifier
+            ),
+        shape = shape,
+        elevated = selected,
+        onClick = onSelect
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+                .padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -744,6 +748,8 @@ private fun DrawerHistoryRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -768,6 +774,113 @@ private fun DrawerHistoryRow(
 }
 
 @Composable
+private fun FloatingGlassNavBar(
+    selectedTab: Int,
+    workspaceLabel: String,
+    settingsLabel: String,
+    onSelectTab: (Int) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .liquidGlass(shape = CircleShape, elevated = true)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FloatingGlassNavItem(
+                selected = selectedTab == 0,
+                label = workspaceLabel,
+                icon = if (selectedTab == 0) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
+                onClick = { onSelectTab(0) },
+                testTag = "nav_workspace",
+                modifier = Modifier.weight(1f)
+            )
+            FloatingGlassNavItem(
+                selected = selectedTab == 1,
+                label = settingsLabel,
+                icon = if (selectedTab == 1) Icons.Filled.Settings else Icons.Outlined.Settings,
+                onClick = { onSelectTab(1) },
+                testTag = "nav_settings",
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingGlassNavItem(
+    selected: Boolean,
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "navBgColor"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "navContentColor"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.08f else 0.96f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+        label = "navIconScale"
+    )
+
+    Row(
+        modifier = modifier
+            .height(48.dp)
+            .pressBounce(interactionSource, pressedScale = 0.93f)
+            .clip(CircleShape)
+            .background(bgColor, CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
+            .testTag(testTag),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier
+                .size(20.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                }
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun TopModeSwitcherHeader(
     currentPage: Int,
     chatLabel: String,
@@ -776,69 +889,71 @@ private fun TopModeSwitcherHeader(
     onSelectPage: (Int) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            // Circular Liquid Glass 3-dots history drawer button at top-start (top-right in Arabic RTL)
+            LiquidGlassIconButton(
+                onClick = onOpenHistoryDrawer,
+                elevated = true,
+                modifier = Modifier.testTag("top_history_drawer_button")
             ) {
-                // 3-dots history drawer button at top-start (top-right in Arabic RTL)
-                IconButton(
-                    onClick = onOpenHistoryDrawer,
-                    modifier = Modifier.testTag("top_history_drawer_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = strings.historyTitle,
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                AstroBrandMark(tint = MaterialTheme.colorScheme.onSurface, size = 22.dp)
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "AstroAI",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = AstroDisplayFamily,
-                        fontWeight = FontWeight.Bold
-                    )
+                Icon(
+                    imageVector = Icons.Outlined.MoreVert,
+                    contentDescription = strings.historyTitle,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-
-            Spacer(Modifier.width(10.dp))
-
-            // Segmented draggable mode switcher pill
             Row(
                 modifier = Modifier
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    .liquidGlass(shape = CircleShape, elevated = false)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                ModePill(
-                    label = chatLabel,
-                    selected = currentPage == 0,
-                    onClick = { onSelectPage(0) },
-                    testTag = "top_switch_chat"
-                )
-                ModePill(
-                    label = studioLabel,
-                    selected = currentPage == 1,
-                    onClick = { onSelectPage(1) },
-                    testTag = "top_switch_studio"
+                AstroBrandMark(tint = MaterialTheme.colorScheme.onSurface, size = 20.dp)
+                Text(
+                    text = "AstroAI",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = AstroDisplayFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
+        }
+
+        Spacer(Modifier.width(8.dp))
+
+        // Rounded Liquid Glass segmented switcher pill
+        Row(
+            modifier = Modifier
+                .liquidGlass(shape = CircleShape, elevated = true)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            ModePill(
+                label = chatLabel,
+                selected = currentPage == 0,
+                onClick = { onSelectPage(0) },
+                testTag = "top_switch_chat"
+            )
+            ModePill(
+                label = studioLabel,
+                selected = currentPage == 1,
+                onClick = { onSelectPage(1) },
+                testTag = "top_switch_studio"
+            )
         }
     }
 }
@@ -850,19 +965,38 @@ private fun ModePill(
     onClick: () -> Unit,
     testTag: String
 ) {
-    Surface(
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(9.dp),
+    val interactionSource = remember { MutableInteractionSource() }
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "modePillBg"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "modePillText"
+    )
+
+    Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(9.dp))
-            .clickable(onClick = onClick)
+            .pressBounce(interactionSource, pressedScale = 0.92f)
+            .clip(CircleShape)
+            .background(bgColor, CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
             .testTag(testTag)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = textColor,
+            maxLines = 1
         )
     }
 }

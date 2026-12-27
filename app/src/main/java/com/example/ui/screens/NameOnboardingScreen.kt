@@ -34,7 +34,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
 import com.example.ui.components.AstroBrandMark
+import com.example.ui.components.LiquidGlassBackdrop
+import com.example.ui.components.pressBounce
 import com.example.ui.i18n.LocalAppStrings
 
 @Composable
@@ -45,10 +49,7 @@ fun NameOnboardingScreen(
     val strings = LocalAppStrings.current
     var preferredName by remember { mutableStateOf("") }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
+    LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -83,18 +84,21 @@ fun NameOnboardingScreen(
                     onValueChange = { if (it.length <= 60) preferredName = it },
                     placeholder = { Text(strings.onboardingHint) },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("onboarding_name_input")
                 )
                 Spacer(Modifier.height(8.dp))
+                val continueInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = { onContinue(preferredName.trim()) },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = CircleShape,
+                    interactionSource = continueInteraction,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(54.dp)
+                        .pressBounce(continueInteraction, 0.96f)
                         .testTag("onboarding_continue_button")
                 ) {
                     Text(strings.continueBtn, style = MaterialTheme.typography.labelLarge)

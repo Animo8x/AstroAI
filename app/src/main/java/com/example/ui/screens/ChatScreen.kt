@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,6 +85,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -91,6 +93,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -106,9 +109,14 @@ import com.example.data.model.Conversation
 import com.example.data.model.GeneratedImageItem
 import com.example.data.model.MessageRole
 import com.example.ui.components.AstroBrandMark
+import com.example.ui.components.ExtractedLink
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidGlassIconButton
 import com.example.ui.components.MarkdownText
 import com.example.ui.components.extractMarkdownLinks
+import com.example.ui.components.liquidGlass
 import com.example.ui.components.openExternalUrl
+import com.example.ui.components.pressBounce
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.AstroViewModel
 import java.io.File
@@ -141,6 +149,7 @@ fun ChatScreen(
     var showGallerySheet by remember { mutableStateOf(false) }
     var fullscreenImage by remember { mutableStateOf<GeneratedImageItem?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var sourcesSheetLinks by remember { mutableStateOf<List<ExtractedLink>?>(null) }
 
     val listState = rememberLazyListState()
     val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
@@ -220,19 +229,20 @@ fun ChatScreen(
                 }
             }
 
-            IconButton(
+            LiquidGlassIconButton(
                 onClick = { viewModel.startNewChat() },
                 modifier = Modifier.testTag("new_chat_button")
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Add,
                     contentDescription = strings.newChat,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(22.dp)
                 )
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Spacer(Modifier.height(4.dp))
 
         // Messages area
         if (messages.isEmpty() && !isGenerating) {
@@ -268,21 +278,18 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     strings.suggestions.forEachIndexed { idx, suggestion ->
-                        Surface(
+                        LiquidGlassCard(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { inputText = suggestion }
                                 .testTag("chat_suggestion_$idx"),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(22.dp),
+                            onClick = { inputText = suggestion }
                         ) {
                             Text(
                                 text = suggestion,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
                             )
                         }
                     }
@@ -317,6 +324,9 @@ fun ChatScreen(
                         onEdit = {
                             editingMessage = message
                         },
+                        onOpenSources = { links ->
+                            sourcesSheetLinks = links
+                        },
                         onShare = {
                             MediaExportHelper.shareText(context, "AstroAI", message.text)
                         }
@@ -325,12 +335,10 @@ fun ChatScreen(
 
                 if (isGenerating) {
                     item(key = "streaming") {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = RoundedCornerShape(16.dp)
+                        LiquidGlassCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(24.dp),
+                            elevated = true
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 if (isGeneratingImage) {
@@ -400,7 +408,6 @@ fun ChatScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -440,25 +447,29 @@ fun ChatScreen(
             }
         }
 
-        // Composer
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Column(
+        // Floating Liquid Glass Composer Capsule
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(shape = RoundedCornerShape(28.dp), elevated = true)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 // 3-dots tools menu (Image Gen, Browsing, Attach Media, Past Images)
                 Box {
+                    val toolsInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = { toolsMenuExpanded = true },
-                        modifier = Modifier.testTag("chat_tools_menu_button")
+                        interactionSource = toolsInteraction,
+                        modifier = Modifier
+                            .pressBounce(toolsInteraction, 0.90f)
+                            .testTag("chat_tools_menu_button")
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.MoreVert,
@@ -538,10 +549,17 @@ fun ChatScreen(
                     onValueChange = { inputText = it },
                     placeholder = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     maxLines = 5,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(24.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        cursorColor = MaterialTheme.colorScheme.primary,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -549,12 +567,15 @@ fun ChatScreen(
                 )
 
                 if (isGenerating) {
+                    val stopInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = { viewModel.stopChatGeneration() },
+                        interactionSource = stopInteraction,
                         color = MaterialTheme.colorScheme.error,
                         shape = CircleShape,
                         modifier = Modifier
                             .size(48.dp)
+                            .pressBounce(stopInteraction, 0.88f)
                             .testTag("chat_stop_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -568,6 +589,7 @@ fun ChatScreen(
                     }
                 } else {
                     val canSend = inputText.isNotBlank() || (toolMode == ChatToolMode.NORMAL && attachments.isNotEmpty())
+                    val sendInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = {
                             val toSend = inputText
@@ -575,11 +597,13 @@ fun ChatScreen(
                             viewModel.sendChatMessage(toSend, strings.isArabic)
                         },
                         enabled = canSend,
+                        interactionSource = sendInteraction,
                         color = if (canSend) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
                         shape = CircleShape,
                         modifier = Modifier
                             .size(48.dp)
+                            .pressBounce(sendInteraction, 0.88f)
                             .testTag("chat_send_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -599,7 +623,11 @@ fun ChatScreen(
 
     // Past generated images modal sheet (replaces separate bottom tab)
     if (showGallerySheet) {
-        ModalBottomSheet(onDismissRequest = { showGallerySheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showGallerySheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -735,6 +763,120 @@ fun ChatScreen(
             }
         )
     }
+    // Interactive Sources & Websites Modal Bottom Sheet for Browsing replies
+    sourcesSheetLinks?.let { links ->
+        ModalBottomSheet(
+            onDismissRequest = { sourcesSheetLinks = null },
+            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${strings.sourcesSheetTitle} (${links.size})",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = strings.sourcesSheetSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    LiquidGlassIconButton(onClick = { sourcesSheetLinks = null }) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = strings.close,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 28.dp)
+                ) {
+                    items(links, key = { it.url }) { link ->
+                        LiquidGlassCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(22.dp),
+                            elevated = true,
+                            onClick = { openExternalUrl(context, link.url) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                            CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = link.domain.firstOrNull()?.uppercase() ?: "W",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = link.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = link.domain,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = link.url,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.OpenInNew,
+                                    contentDescription = strings.openWebsite,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -747,6 +889,7 @@ private fun ChatMessageBubble(
     onShareImage: (GeneratedImageItem) -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
+    onOpenSources: (List<ExtractedLink>) -> Unit,
     onShare: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -800,22 +943,29 @@ private fun ChatMessageBubble(
                 }
             }
         }
-        Surface(
+        val bubbleShape = RoundedCornerShape(
+            topStart = 24.dp,
+            topEnd = 24.dp,
+            bottomStart = if (isUser) 24.dp else 10.dp,
+            bottomEnd = if (isUser) 10.dp else 24.dp
+        )
+        Box(
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .then(
-                    if (!isUser && !isError) Modifier.border(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant,
-                        RoundedCornerShape(16.dp)
-                    ) else Modifier
-                ),
-            color = when {
-                isUser -> MaterialTheme.colorScheme.primary
-                isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
-                else -> MaterialTheme.colorScheme.surfaceContainer
-            },
-            shape = RoundedCornerShape(16.dp)
+                    when {
+                        isUser -> Modifier.liquidGlass(
+                            shape = bubbleShape,
+                            elevated = true,
+                            tintOverride = MaterialTheme.colorScheme.primary
+                        )
+                        isError -> Modifier
+                            .clip(bubbleShape)
+                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f), bubbleShape)
+                            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f), bubbleShape)
+                        else -> Modifier.liquidGlass(shape = bubbleShape, elevated = false)
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -905,25 +1055,54 @@ private fun ChatMessageBubble(
                     )
                 }
 
-                // Tappable web/Google link chips for Browsing responses
+                // Interactive Liquid Glass "Sources" button + compact quick links for Browsing responses
                 if (extractedLinks.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    val sourcesInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .pressBounce(sourcesInteraction, 0.94f)
+                            .liquidGlass(shape = CircleShape, elevated = true)
+                            .clickable(
+                                interactionSource = sourcesInteraction,
+                                indication = androidx.compose.material3.ripple(),
+                                onClick = { onOpenSources(extractedLinks) }
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("message_sources_button")
                     ) {
-                        extractedLinks.take(8).forEach { link ->
-                            AssistChip(
-                                onClick = { openExternalUrl(context, link.url) },
-                                label = { Text(link.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Outlined.OpenInNew,
-                                        contentDescription = strings.openLink,
-                                        modifier = Modifier.size(15.dp)
+                        Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+                            extractedLinks.take(3).forEach { link ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                        .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = link.domain.firstOrNull()?.uppercase() ?: "W",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
-                            )
+                            }
                         }
+                        Icon(
+                            imageVector = Icons.Outlined.Public,
+                            contentDescription = strings.sourcesLabel,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "${strings.sourcesLabel} · ${strings.sourcesCount(extractedLinks.size)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
@@ -931,7 +1110,12 @@ private fun ChatMessageBubble(
 
         if (!isUser && !isError && generatedImage == null) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                IconButton(onClick = onCopy) {
+                val copyInteraction = remember { MutableInteractionSource() }
+                IconButton(
+                    onClick = onCopy,
+                    interactionSource = copyInteraction,
+                    modifier = Modifier.pressBounce(copyInteraction, 0.88f)
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.ContentCopy,
                         contentDescription = strings.copy,
@@ -939,7 +1123,12 @@ private fun ChatMessageBubble(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onShare) {
+                val shareInteraction = remember { MutableInteractionSource() }
+                IconButton(
+                    onClick = onShare,
+                    interactionSource = shareInteraction,
+                    modifier = Modifier.pressBounce(shareInteraction, 0.88f)
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.Share,
                         contentDescription = strings.share,

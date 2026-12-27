@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -58,7 +59,13 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.firebase.attemptAutoSignIn
 import com.example.data.firebase.onGoogleSignInClicked
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
 import com.example.ui.components.AstroBrandMark
+import com.example.ui.components.LiquidGlassBackdrop
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.pressBounce
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AstroDisplayFamily
 
@@ -85,10 +92,7 @@ fun AuthScreen(
         )
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
+    LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -133,8 +137,7 @@ fun AuthScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+                        .liquidGlass(shape = RoundedCornerShape(28.dp), elevated = true)
                 ) {
                     AsyncImage(
                         model = R.drawable.img_astro_hero,
@@ -225,6 +228,7 @@ fun AuthScreen(
                         }
                     }
 
+                    val googleBtnInteraction = remember { MutableInteractionSource() }
                     Button(
                         onClick = {
                             errorMessage = null
@@ -247,11 +251,13 @@ fun AuthScreen(
                             )
                         },
                         enabled = !isLoading,
+                        interactionSource = googleBtnInteraction,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp)
+                            .pressBounce(googleBtnInteraction, 0.96f)
                             .testTag("google_sign_in_button"),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -271,14 +277,22 @@ fun AuthScreen(
                         }
                     }
 
+                    val guestBtnInteraction = remember { MutableInteractionSource() }
                     OutlinedButton(
                         onClick = onContinueAsGuest,
                         enabled = !isLoading,
+                        interactionSource = guestBtnInteraction,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(52.dp)
+                            .pressBounce(guestBtnInteraction, 0.96f)
+                            .liquidGlass(shape = CircleShape, elevated = false)
                             .testTag("guest_mode_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = CircleShape,
+                        border = BorderStroke(0.dp, Color.Transparent),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        )
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PersonOutline,
@@ -328,14 +342,15 @@ private fun CapabilityChip(
     label: String,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(12.dp)
+    LiquidGlassCard(
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        elevated = false
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {

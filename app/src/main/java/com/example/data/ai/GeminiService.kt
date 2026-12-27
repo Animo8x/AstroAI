@@ -132,9 +132,10 @@ class GeminiService(
             """
 
 BROWSING & WEB LINKS MODE IS ACTIVE:
-- The user wants real websites, platforms, resources, or search results they can tap to open in Chrome / Google.
+- The user wants real websites, platforms, resources, or verified sources they can tap to open in Chrome / Google.
 - ALWAYS provide official, well-known, real URLs formatted strictly as clickable Markdown links: [Site Name](https://example.com).
 - Include a brief 1-line description next to each link.
+- End your answer with a clear section titled "المصادر" (in Arabic) or "Sources" (in English) listing every website referenced as `[Official Site Name](https://...)` so the app can display them in the interactive Sources sheet.
 - For example, for social media sites include official links like [YouTube](https://www.youtube.com), [Instagram](https://www.instagram.com), [X](https://x.com), [TikTok](https://www.tiktok.com), [Facebook](https://www.facebook.com), [Snapchat](https://www.snapchat.com), [Reddit](https://www.reddit.com), [LinkedIn](https://www.linkedin.com).
 - Never invent obscure or fake URLs. If unsure about a specific deep link or live news/price, link to the official homepage or Google Search link for that topic.
             """.trimIndent()

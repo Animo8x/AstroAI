@@ -82,6 +82,10 @@ import com.example.data.model.AiProviderMode
 import com.example.data.model.AppThemePreset
 import com.example.data.model.PersonaStyle
 import com.example.data.model.ThemeMode
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.pressBounce
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.buildAstroColorScheme
 import com.example.ui.theme.resolveAccentColor
@@ -144,6 +148,7 @@ fun SettingsScreen(
             Text(
                 strings.settingsTitle,
                 style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.padding(bottom = 6.dp)
             )
         }
@@ -151,12 +156,10 @@ fun SettingsScreen(
         // 1. Account
         item {
             if (isGuestMode) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(14.dp)
+                LiquidGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    elevated = true
                 ) {
                     Column(
                         modifier = Modifier
@@ -178,7 +181,8 @@ fun SettingsScreen(
                                 Text(
                                     strings.guestAccountTitle,
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
@@ -238,12 +242,10 @@ fun SettingsScreen(
                     }
                 }
             } else {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(14.dp)
+                LiquidGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    elevated = true
                 ) {
                     Column(
                         modifier = Modifier
@@ -265,7 +267,8 @@ fun SettingsScreen(
                                 Text(
                                     strings.sAccount,
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
@@ -1141,33 +1144,42 @@ private fun SettingsCard(
     onClick: (() -> Unit)? = null,
     testTag: String? = null
 ) {
-    val base = Modifier
+    val cardMod = Modifier
         .fillMaxWidth()
-        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
-        .clip(RoundedCornerShape(14.dp))
         .let { if (testTag != null) it.testTag(testTag) else it }
-        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
 
-    Surface(
-        modifier = base,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(14.dp)
+    LiquidGlassCard(
+        modifier = cardMod,
+        shape = RoundedCornerShape(24.dp),
+        onClick = onClick
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                modifier = Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.onSurface
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .liquidGlass(shape = CircleShape, elevated = true),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     subtitle,
