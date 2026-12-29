@@ -255,6 +255,11 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
         return withTimeout(fallbackTimeoutMs) { block(fallback) }
     }
 
+    private fun isAppCheckError(msg: String): Boolean {
+        val lower = msg.lowercase()
+        return "app check" in lower || "403" in lower || "attestation" in lower || "token is invalid" in lower
+    }
+
     private fun formatUserFacingError(e: Exception, isArabic: Boolean): String {
         val raw = e.message.orEmpty()
         val lower = raw.lowercase()
@@ -262,15 +267,15 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
             e is TimeoutCancellationException ->
                 if (isArabic) "انتهت مهلة الاتصال بالنموذج. يرجى المحاولة مرة أخرى."
                 else "Request timed out. Please try again."
-            "app check" in lower || "403" in lower ->
-                if (isArabic) "تعذر التحقق من صلاحية الخدمة (App Check / 403): $raw"
-                else "Service attestation error (App Check / 403): $raw"
+            isAppCheckError(lower) ->
+                if (isArabic) "هذه النسخة المستقلة (APK) تحتاج مفتاح Gemini أو ChatGPT أو Claude من الإعدادات ← مزود الذكاء الاصطناعي ومفاتيح API لتشغيل الميزة السحابية (بسبب تقييد Firebase App Check خارج المحاكي)."
+                else "This standalone APK needs a Gemini, ChatGPT, or Claude API key in Settings → AI Providers & API Keys to use cloud features (Firebase App Check is restricted outside the emulator)."
             e is QuotaExceededException || "429" in lower || "quota" in lower ->
                 if (isArabic) "تم تجاوز حد الاستخدام المؤقت. يرجى المحاولة بعد قليل."
                 else "Rate limit or quota exceeded. Please try again shortly."
             "api key" in lower || "401" in lower || "api_key_invalid" in lower ->
-                if (isArabic) "مفتاح Gemini API غير صالح أو منتهي الصلاحية."
-                else "Invalid or expired Gemini API key."
+                if (isArabic) "مفتاح API غير صالح أو منتهي الصلاحية."
+                else "Invalid or expired API key."
             "unable to resolve host" in lower || "failed to connect" in lower || "network" in lower ->
                 if (isArabic) "لا يوجد اتصال بالإنترنت. تحقق من الشبكة وأعد المحاولة."
                 else "Network connection unavailable. Check your internet connection and retry."
@@ -387,6 +392,29 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
             }
         }
 
+        // If Firebase App Check blocked the call on a standalone APK, automatically try any saved user API key!
+        val primaryErr = primaryResult.exceptionOrNull()
+        val primaryErrMsg = primaryErr?.message.orEmpty()
+        val appCheckBlocked = isAppCheckError(primaryErrMsg) || isAppCheckError(primaryErr?.cause?.message.orEmpty())
+        if (appCheckBlocked && (provider == AiProviderMode.LOCAL_FALLBACK || provider == AiProviderMode.FIREBASE_AI_LOGIC)) {
+            val backupResult = trySavedKeyChatFallback(
+                systemText = systemText,
+                history = history,
+                userPrompt = userPrompt,
+                attachments = imageAttachments,
+                isArabic = isArabic,
+                onDelta = onDelta
+            )
+            if (backupResult != null && backupResult.isSuccess) {
+                val base = backupResult.getOrThrow()
+                return if (browsingMode) {
+                    Result.success(appendBrowsingSources(base, userPrompt, liveResults, isArabic))
+                } else {
+                    Result.success(base)
+                }
+            }
+        }
+
         // If browsing found real web links even though the AI call failed, still return them cleanly!
         if (browsingMode && liveResults.isNotEmpty()) {
             val fallbackSearchReply = buildString {
@@ -405,30 +433,42 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
             return Result.success(finalSearch)
         }
 
-        // Seamless automatic fallback to our upgraded offline engine when offline, timed out, or out of quota
-        val err = primaryResult.exceptionOrNull()
-        val errMsg = err?.message.orEmpty().lowercase()
-        val isInvalidKeyError = "api key" in errMsg || "invalid" in errMsg || "401" in errMsg || "unauthorized" in errMsg || "مفتاح" in errMsg
-        val canUseOfflineFallback = !isInvalidKeyError && (
+        // Seamless automatic fallback to our upgraded offline engine when offline, timed out, out of quota,
+        // or when Firebase App Check rejects a standalone APK install (NEVER block local mode on 'invalid'!).
+        val errMsgLower = primaryErrMsg.lowercase()
+        val isCustomKeyProvider = provider == AiProviderMode.CUSTOM_API_KEY ||
+            provider == AiProviderMode.OPENAI_API_KEY ||
+            provider == AiProviderMode.CLAUDE_API_KEY
+        val isUserKeyAuthError = isCustomKeyProvider && (
+            "api key" in errMsgLower ||
+                "api_key_invalid" in errMsgLower ||
+                "incorrect api key" in errMsgLower ||
+                "invalid x-api-key" in errMsgLower ||
+                "401" in errMsgLower ||
+                "unauthorized" in errMsgLower ||
+                "مفتاح" in errMsgLower
+            )
+        val canUseOfflineFallback = !isUserKeyAuthError && (
             provider == AiProviderMode.LOCAL_FALLBACK ||
-                err is TimeoutCancellationException ||
-                "network" in errMsg ||
-                "unable to resolve host" in errMsg ||
-                "failed to connect" in errMsg ||
-                "الاتصال بالإنترنت" in errMsg ||
-                "quota" in errMsg ||
-                "429" in errMsg ||
-                "rate limit" in errMsg ||
-                "مهلة" in errMsg ||
-                "حد الاستخدام" in errMsg
+                appCheckBlocked ||
+                primaryErr is TimeoutCancellationException ||
+                "network" in errMsgLower ||
+                "unable to resolve host" in errMsgLower ||
+                "failed to connect" in errMsgLower ||
+                "الاتصال بالإنترنت" in errMsgLower ||
+                "quota" in errMsgLower ||
+                "429" in errMsgLower ||
+                "rate limit" in errMsgLower ||
+                "مهلة" in errMsgLower ||
+                "حد الاستخدام" in errMsgLower
             )
 
         if (canUseOfflineFallback && imageAttachments.isEmpty()) {
             if (browsingMode) {
                 val msg = if (isArabic) {
-                    "🌐 تعذر الوصول للإنترنت الآن، لذلك لا يمكن جلب نتائج **التصفح المباشر** حالياً. تحقق من اتصالك وأعد المحاولة."
+                    "🌐 تعذر جلب نتائج **التصفح المباشر** حالياً. تحقق من اتصال الإنترنت وأعد المحاولة."
                 } else {
-                    "🌐 Couldn't reach the internet right now, so **Browsing Mode** isn't available at the moment. Check your connection and try again."
+                    "🌐 Couldn't fetch **live browsing** results right now. Check your internet connection and try again."
                 }
                 onDelta(msg)
                 return Result.success(msg)
@@ -443,21 +483,53 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                 profile = profile,
                 isArabic = isArabic
             )
-            val finalOffline = if (provider == AiProviderMode.LOCAL_FALLBACK) {
-                offlineReply
-            } else {
-                val note = if (isArabic) {
-                    "\n\n---\n*(ردّ محلي تلقائي بسبب انقطاع الشبكة أو نفاد الرصيد المؤقت — سأعود للفهم السحابي الكامل تلقائياً فور عودة الاتصال)*"
-                } else {
-                    "\n\n---\n*(Auto offline reply — full online AI will resume automatically when connected)*"
+            val finalOffline = when {
+                provider == AiProviderMode.LOCAL_FALLBACK -> offlineReply
+                appCheckBlocked -> {
+                    val note = if (isArabic) {
+                        "\n\n---\n*(ردّ محلي تلقائي — للحصول على الفهم السحابي الكامل داخل نسخة الـ APK أضف مفتاح Gemini أو ChatGPT أو Claude من **الإعدادات ← مزود الذكاء الاصطناعي ومفاتيح API**)*"
+                    } else {
+                        "\n\n---\n*(Auto local reply — add a Gemini, ChatGPT, or Claude key in **Settings → AI Providers & API Keys** for full cloud AI in standalone APKs)*"
+                    }
+                    offlineReply + note
                 }
-                offlineReply + note
+                else -> {
+                    val note = if (isArabic) {
+                        "\n\n---\n*(ردّ محلي تلقائي بسبب انقطاع الشبكة أو نفاد الرصيد المؤقت — سأعود للفهم السحابي الكامل تلقائياً فور عودة الاتصال)*"
+                    } else {
+                        "\n\n---\n*(Auto offline reply — full online AI will resume automatically when connected)*"
+                    }
+                    offlineReply + note
+                }
             }
             onDelta(finalOffline)
             return Result.success(finalOffline)
         }
 
         return primaryResult
+    }
+
+    private suspend fun trySavedKeyChatFallback(
+        systemText: String,
+        history: List<ChatMessage>,
+        userPrompt: String,
+        attachments: List<AttachedMedia>,
+        isArabic: Boolean,
+        onDelta: (String) -> Unit
+    ): Result<String>? {
+        if (secureKeyStore.hasSavedKey(AiProviderMode.CUSTOM_API_KEY)) {
+            val res = callCustomKeyGenerate(systemText, history, userPrompt, attachments, isArabic, onDelta)
+            if (res.isSuccess) return res
+        }
+        secureKeyStore.decryptProviderKey(AiProviderMode.OPENAI_API_KEY)?.takeIf { it.isNotBlank() }?.let { key ->
+            val res = MultiProviderApiClient.callOpenAiChat(httpClient, key, systemText, history, userPrompt, attachments, isArabic, onDelta)
+            if (res.isSuccess) return res
+        }
+        secureKeyStore.decryptProviderKey(AiProviderMode.CLAUDE_API_KEY)?.takeIf { it.isNotBlank() }?.let { key ->
+            val res = MultiProviderApiClient.callClaudeChat(httpClient, key, systemText, history, userPrompt, attachments, isArabic, onDelta)
+            if (res.isSuccess) return res
+        }
+        return null
     }
 
     private fun appendBrowsingSources(
@@ -674,7 +746,26 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Image generation failed", e)
-                Result.failure(Exception(formatUserFacingError(e, isArabic), e))
+                val isAppChk = isAppCheckError(e.message.orEmpty())
+                if (isAppChk) {
+                    // Automatically try user-saved Gemini or OpenAI key when App Check blocks standalone APKs
+                    if (secureKeyStore.hasSavedKey(AiProviderMode.CUSTOM_API_KEY)) {
+                        val geminiRes = callCustomKeyImageGen(prompt, isArabic)
+                        if (geminiRes.isSuccess) return geminiRes
+                    }
+                    secureKeyStore.decryptProviderKey(AiProviderMode.OPENAI_API_KEY)?.takeIf { it.isNotBlank() }?.let { key ->
+                        val openAiRes = MultiProviderApiClient.callOpenAiImageGen(httpClient, key, prompt, isArabic)
+                        if (openAiRes.isSuccess) return openAiRes
+                    }
+                    Result.failure(
+                        IllegalStateException(
+                            if (isArabic) "لإنشاء الصور في نسخة الـ APK المستقلة، أضف مفتاح Gemini أو ChatGPT/OpenAI من **الإعدادات ← مزود الذكاء الاصطناعي ومفاتيح API** (يتجاوز تقييد Firebase App Check تلقائياً)."
+                            else "To generate images in the standalone APK, add a Gemini or OpenAI API key in **Settings → AI Providers & API Keys** (bypasses Firebase App Check automatically)."
+                        )
+                    )
+                } else {
+                    Result.failure(Exception(formatUserFacingError(e, isArabic), e))
+                }
             }
         }
     }
@@ -770,6 +861,15 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Studio generation failed", e)
+            if (isAppCheckError(e.message.orEmpty()) && secureKeyStore.hasSavedKey(AiProviderMode.CUSTOM_API_KEY)) {
+                return try {
+                    val fallbackJson = callCustomKeyStudioJson(systemText, promptBuilder.toString(), isArabic)
+                    if (fallbackJson.isNotBlank()) Result.success(parseAndValidateStudioJson(fallbackJson))
+                    else Result.failure(Exception(formatUserFacingError(e, isArabic), e))
+                } catch (ex: Exception) {
+                    Result.failure(Exception(formatUserFacingError(ex, isArabic), ex))
+                }
+            }
             Result.failure(Exception(formatUserFacingError(e, isArabic), e))
         }
     }

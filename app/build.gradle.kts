@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.astroai.kxmvzr"
     minSdk = 24
     targetSdk = 37
-    versionCode = 9
-    versionName = "2.9"
+    versionCode = 10
+    versionName = "3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
