@@ -551,13 +551,14 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                 sb.appendLine("- [${r.title}](${r.url})")
             }
         }
+        val cleanTopic = WebSearchHelper.cleanSearchQuery(userPrompt)
         val encoded = try {
-            URLEncoder.encode(userPrompt.trim().take(120), "UTF-8")
+            URLEncoder.encode(cleanTopic.take(120), "UTF-8")
         } catch (_: Exception) {
             ""
         }
         if (encoded.isNotBlank() && !sb.contains("google.com/search")) {
-            val searchLabel = if (isArabic) "🔍 البحث مباشرة في Google" else "🔍 Search directly on Google"
+            val searchLabel = if (isArabic) "🔍 البحث مباشرة في Google عن \"$cleanTopic\"" else "🔍 Search Google for \"$cleanTopic\""
             sb.append("\n\n[$searchLabel](https://www.google.com/search?q=$encoded)")
         }
         return sb.toString().trim()
@@ -747,8 +748,8 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
             } catch (e: Exception) {
                 Log.e(TAG, "Image generation failed", e)
                 val isAppChk = isAppCheckError(e.message.orEmpty())
+                // Try any saved Gemini or OpenAI key first when App Check blocks standalone APKs
                 if (isAppChk) {
-                    // Automatically try user-saved Gemini or OpenAI key when App Check blocks standalone APKs
                     if (secureKeyStore.hasSavedKey(AiProviderMode.CUSTOM_API_KEY)) {
                         val geminiRes = callCustomKeyImageGen(prompt, isArabic)
                         if (geminiRes.isSuccess) return geminiRes
@@ -757,15 +758,14 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                         val openAiRes = MultiProviderApiClient.callOpenAiImageGen(httpClient, key, prompt, isArabic)
                         if (openAiRes.isSuccess) return openAiRes
                     }
-                    Result.failure(
-                        IllegalStateException(
-                            if (isArabic) "لإنشاء الصور في نسخة الـ APK المستقلة، أضف مفتاح Gemini أو ChatGPT/OpenAI من **الإعدادات ← مزود الذكاء الاصطناعي ومفاتيح API** (يتجاوز تقييد Firebase App Check تلقائياً)."
-                            else "To generate images in the standalone APK, add a Gemini or OpenAI API key in **Settings → AI Providers & API Keys** (bypasses Firebase App Check automatically)."
-                        )
-                    )
-                } else {
-                    Result.failure(Exception(formatUserFacingError(e, isArabic), e))
                 }
+                // Zero-API-key real diffusion fallback (translates Arabic prompt accurately first!)
+                if (mode == AiProviderMode.LOCAL_FALLBACK || isAppChk || mode == AiProviderMode.CLAUDE_API_KEY) {
+                    val freeRes = FreeImageGenHelper.generate(httpClient, prompt, isArabic)
+                    if (freeRes.isSuccess) return freeRes
+                    return freeRes
+                }
+                Result.failure(Exception(formatUserFacingError(e, isArabic), e))
             }
         }
     }

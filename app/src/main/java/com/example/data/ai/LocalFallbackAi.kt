@@ -104,11 +104,18 @@ object LocalFallbackAi {
             norm,
             phrases = listOf("كود موقع", "اصنع لعبه", "سوي لعبه", "سوي موقع", "صمم موقع", "ابني موقع", "build a game", "create a website", "make a website", "html studio")
         )
-        if (asksImage || asksHtml) {
+        if (asksImage) {
             return if (replyArabic) {
-                "🎨 إنشاء الصور ومشاريع **HTML Studio** يحتاجان الوضع السحابي.\nحالياً أنا في **الذكاء الاصطناعي المحلي (بدون إنترنت)**. يمكنك التبديل من: **الإعدادات ← إعداد Gemini API**."
+                "🎨 يمكنك إنشاء الصور مباشرة الآن! اضغط قائمة **ثلاث نقاط (⋮)** ← **إنشاء صورة** واكتب وصفك وسيتم تنفيذ طلبك فوراً (عند توفر الإنترنت)."
             } else {
-                "🎨 Image generation and **HTML Studio** require online AI.\nI'm currently in **Local Offline AI** mode. Switch back anytime in **Settings → Gemini API Setup**."
+                "🎨 You can generate images right now! Tap the **3-dots (⋮)** menu → **Generate Image** and describe what you want (when online)."
+            }
+        }
+        if (asksHtml) {
+            return if (replyArabic) {
+                "🧩 مشاريع **HTML Studio** تحتاج الوضع السحابي.\nيمكنك التبديل من: **الإعدادات ← مزود الذكاء الاصطناعي ومفاتيح API**."
+            } else {
+                "🧩 **HTML Studio** requires online AI.\nSwitch anytime in **Settings → AI Providers & API Keys**."
             }
         }
 

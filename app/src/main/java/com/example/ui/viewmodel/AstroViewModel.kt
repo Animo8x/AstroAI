@@ -598,6 +598,27 @@ class AstroViewModel(
         }
     }
 
+    private fun isExplicitImageRequest(rawPrompt: String): Boolean {
+        val text = rawPrompt.trim().lowercase()
+        if (text.length < 4 || text.length > 300) return false
+        // Exclude questions asking HOW/WHY to draw
+        if (text.startsWith("كيف") || text.startsWith("ليش") || text.startsWith("لماذا") ||
+            text.startsWith("هل ") || text.startsWith("how ") || text.startsWith("why ") || text.contains("؟") || text.contains("?")
+        ) return false
+        val arTriggers = listOf(
+            "ارسم لي", "ارسملي", "ارسم ", "انشئ صورة", "أنشئ صورة", "انشئ صوره", "أنشئ صوره",
+            "انشئ لي صورة", "أنشئ لي صورة", "سوي صورة", "سوي صوره", "سوي لي صورة", "سويلي صورة",
+            "صمم صورة", "صمم صوره", "صمم لي صورة", "ولد صورة", "ولد صوره", "ولد لي صورة",
+            "ابي صورة", "أبي صورة", "ابي صوره", "أبي صوره", "ابغى صورة", "أبغى صورة",
+            "وريني صورة", "وريني صوره", "اعطيني صورة", "اعطني صورة", "عطني صورة"
+        )
+        val enTriggers = listOf(
+            "draw ", "draw me ", "generate image", "generate an image", "create image",
+            "create an image", "make an image", "make me an image", "show me an image"
+        )
+        return arTriggers.any { text.contains(it) } || enTriggers.any { text.startsWith(it) }
+    }
+
     fun sendChatMessage(rawPrompt: String, isArabic: Boolean) {
         val prompt = rawPrompt.trim()
         val toolMode = _chatToolMode.value
@@ -605,6 +626,13 @@ class AstroViewModel(
 
         if (toolMode == ChatToolMode.IMAGE_GEN) {
             if (prompt.isBlank() || _isChatGenerating.value) return
+            sendImagePromptInChat(prompt, isArabic)
+            return
+        }
+
+        // Understand explicit image generation requests even in normal chat (e.g. "ارسم لي سيارة طائرة" / "سوي صورة قطة")
+        if (toolMode == ChatToolMode.NORMAL && attachments.isEmpty() && isExplicitImageRequest(prompt)) {
+            if (_isChatGenerating.value) return
             sendImagePromptInChat(prompt, isArabic)
             return
         }
