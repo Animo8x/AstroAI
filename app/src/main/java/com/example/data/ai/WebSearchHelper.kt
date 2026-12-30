@@ -113,9 +113,9 @@ object WebSearchHelper {
             }
         }
 
-        // 2. Supplement with Wikipedia public API ONLY if DuckDuckGo returned fewer than 3 links,
-        // using the cleaned topic query + strict relevance filtering so unrelated pages never leak in!
-        if (results.size < 3) {
+        // 2. Supplement with Wikipedia public API ONLY as a last resort if DuckDuckGo returned < 2 sites,
+        // so browsing always spans ALL real websites across the web instead of only Wikipedia!
+        if (results.size < 2) {
             val lang = if (cleanedQuery.any { it in '\u0600'..'\u06FF' } || isArabic) "ar" else "en"
             val coreTokens = cleanedQuery.lowercase()
                 .split(Regex("[\\s,،.;:!؟?]+"))

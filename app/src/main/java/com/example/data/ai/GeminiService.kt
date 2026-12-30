@@ -415,30 +415,15 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
             }
         }
 
-        // If browsing found real web links even though the AI call failed, still return them cleanly!
-        if (browsingMode && liveResults.isNotEmpty()) {
-            val fallbackSearchReply = buildString {
-                appendLine(
-                    if (isArabic) "🌐 هذه أحدث النتائج الحقيقية من البحث المباشر على الإنترنت:"
-                    else "🌐 Here are live web results fetched directly from the internet:"
-                )
-                appendLine()
-                liveResults.forEach { r ->
-                    val desc = if (r.snippet.isNotBlank()) " — ${r.snippet}" else ""
-                    appendLine("- [${r.title}](${r.url})$desc")
-                }
-            }.trim()
-            val finalSearch = appendBrowsingSources(fallbackSearchReply, userPrompt, liveResults, isArabic)
-            onDelta(finalSearch)
-            return Result.success(finalSearch)
-        }
-
-        // Seamless automatic fallback to our upgraded offline engine when offline, timed out, out of quota,
-        // or when Firebase App Check rejects a standalone APK install (NEVER block local mode on 'invalid'!).
-        val errMsgLower = primaryErrMsg.lowercase()
+        // Try zero-API-key real LLM (`FreeCloudAiClient`) + real on-device ML Kit image vision/OCR
+        // so Smart Hybrid / Local mode gives dynamic, non-canned answers for:
+        // - Attached images (real ML Kit labels + OCR + live translation + user's exact request)
+        // - ALL Arabic dialects (Gulf/Saudi, Egyptian, Levantine, Iraqi, Yemeni, Sudanese, Maghrebi, Arabizi) & English
+        // - Multi-website live browsing (real DuckDuckGo results across all websites, not just Wikipedia)
         val isCustomKeyProvider = provider == AiProviderMode.CUSTOM_API_KEY ||
             provider == AiProviderMode.OPENAI_API_KEY ||
             provider == AiProviderMode.CLAUDE_API_KEY
+        val errMsgLower = primaryErrMsg.lowercase()
         val isUserKeyAuthError = isCustomKeyProvider && (
             "api key" in errMsgLower ||
                 "api_key_invalid" in errMsgLower ||
@@ -448,7 +433,7 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                 "unauthorized" in errMsgLower ||
                 "مفتاح" in errMsgLower
             )
-        val canUseOfflineFallback = !isUserKeyAuthError && (
+        val canUseSmartLocal = !isUserKeyAuthError && (
             provider == AiProviderMode.LOCAL_FALLBACK ||
                 appCheckBlocked ||
                 primaryErr is TimeoutCancellationException ||
@@ -463,8 +448,63 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                 "حد الاستخدام" in errMsgLower
             )
 
-        if (canUseOfflineFallback && imageAttachments.isEmpty()) {
+        if (canUseSmartLocal) {
+            // A) Image vision / OCR / translation path (REAL on-device ML Kit + live translation!)
+            if (imageAttachments.isNotEmpty()) {
+                val report = LocalImageAnalyzer.analyze(httpClient, imageAttachments, userPrompt, isArabic)
+                val llmRes = FreeCloudAiClient.chat(
+                    baseClient = httpClient,
+                    systemText = systemText,
+                    history = history,
+                    userPrompt = userPrompt,
+                    extraContextBlock = report.promptContextForLlm,
+                    onDelta = onDelta
+                )
+                if (llmRes.isSuccess) {
+                    val base = llmRes.getOrThrow()
+                    return if (browsingMode) {
+                        Result.success(appendBrowsingSources(base, userPrompt, liveResults, isArabic))
+                    } else {
+                        Result.success(base)
+                    }
+                }
+                val directVisionReply = LocalImageAnalyzer.formatDynamicReply(report, userPrompt, isArabic)
+                onDelta(directVisionReply)
+                return Result.success(directVisionReply)
+            }
+
+            // B) Live multi-website browsing path (REAL diverse web results + dynamic LLM summary!)
             if (browsingMode) {
+                if (liveResults.isNotEmpty()) {
+                    val llmBrowse = FreeCloudAiClient.chat(
+                        baseClient = httpClient,
+                        systemText = systemText,
+                        history = history,
+                        userPrompt = userPrompt,
+                        onDelta = onDelta
+                    )
+                    val baseText = if (llmBrowse.isSuccess) {
+                        llmBrowse.getOrThrow()
+                    } else {
+                        val cleanTopic = WebSearchHelper.cleanSearchQuery(userPrompt)
+                        buildString {
+                            appendLine(
+                                if (isArabic) "🌐 نتائج البحث المباشر من مختلف المواقع عن **$cleanTopic**:"
+                                else "🌐 Live web results across websites for **$cleanTopic**:"
+                            )
+                            appendLine()
+                            liveResults.forEach { r ->
+                                val domain = runCatching { java.net.URI(r.url).host?.removePrefix("www.") }.getOrNull().orEmpty()
+                                val domLabel = if (domain.isNotBlank()) " (`$domain`)" else ""
+                                val desc = if (r.snippet.isNotBlank()) " — ${r.snippet}" else ""
+                                appendLine("- [${r.title}](${r.url})$domLabel$desc")
+                            }
+                        }.trim()
+                    }
+                    val finalSearch = appendBrowsingSources(baseText, userPrompt, liveResults, isArabic)
+                    onDelta(finalSearch)
+                    return Result.success(finalSearch)
+                }
                 val msg = if (isArabic) {
                     "🌐 تعذر جلب نتائج **التصفح المباشر** حالياً. تحقق من اتصال الإنترنت وأعد المحاولة."
                 } else {
@@ -473,6 +513,20 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                 onDelta(msg)
                 return Result.success(msg)
             }
+
+            // C) Standard chat path: real zero-key LLM first (ALL Arabic dialects & English, ZERO canned replies!)
+            val freeLlm = FreeCloudAiClient.chat(
+                baseClient = httpClient,
+                systemText = systemText,
+                history = history,
+                userPrompt = userPrompt,
+                onDelta = onDelta
+            )
+            if (freeLlm.isSuccess) {
+                return Result.success(freeLlm.getOrThrow())
+            }
+
+            // D) Last-resort strictly offline fallback (only when network is down or free LLM cooldown hit)
             val offlineReply = LocalFallbackAi.reply(
                 userPrompt = userPrompt,
                 history = history,
@@ -483,27 +537,8 @@ BROWSING & WEB LINKS MODE IS ACTIVE:
                 profile = profile,
                 isArabic = isArabic
             )
-            val finalOffline = when {
-                provider == AiProviderMode.LOCAL_FALLBACK -> offlineReply
-                appCheckBlocked -> {
-                    val note = if (isArabic) {
-                        "\n\n---\n*(ردّ محلي تلقائي — للحصول على الفهم السحابي الكامل داخل نسخة الـ APK أضف مفتاح Gemini أو ChatGPT أو Claude من **الإعدادات ← مزود الذكاء الاصطناعي ومفاتيح API**)*"
-                    } else {
-                        "\n\n---\n*(Auto local reply — add a Gemini, ChatGPT, or Claude key in **Settings → AI Providers & API Keys** for full cloud AI in standalone APKs)*"
-                    }
-                    offlineReply + note
-                }
-                else -> {
-                    val note = if (isArabic) {
-                        "\n\n---\n*(ردّ محلي تلقائي بسبب انقطاع الشبكة أو نفاد الرصيد المؤقت — سأعود للفهم السحابي الكامل تلقائياً فور عودة الاتصال)*"
-                    } else {
-                        "\n\n---\n*(Auto offline reply — full online AI will resume automatically when connected)*"
-                    }
-                    offlineReply + note
-                }
-            }
-            onDelta(finalOffline)
-            return Result.success(finalOffline)
+            onDelta(offlineReply)
+            return Result.success(offlineReply)
         }
 
         return primaryResult
